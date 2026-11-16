@@ -81,7 +81,7 @@ python3 detect_soccer.py original/teste_corte736.mp4 --single-ball --tiles 2 --c
 python3 detect_soccer.py original/teste_corte23.mp4 --single-ball --tiles 2 --class-threshold ball=0.3 --class-threshold player=0.6
 
 python3 detect_soccer.py ~/cbf/teste_corte23.mp4 --pitch --device cuda --single-ball --end 20 --pitch-show-keypoints
-
+python3 detect_soccer.py ~/cbf/teste_corte23.mp4 --pitch --device cuda --single-ball --pitch-show-keypoints
 
 mv /cbf/'Video Tracking'/teste_corte736.mp4 /video_tracking_soccer/RF-DETR/original/teste_corte736.mp4
 mv teste_corte736.mp4 /video_tracking_soccer/RF-DETR/original/teste_corte736.mp4
@@ -89,3 +89,4 @@ mv teste_corte736.mp4 /video_tracking_soccer/RF-DETR/original/teste_corte736.mp4
 scp -i id_ed root@62.238.86.60:/root/video_tracking_soccer/RF-DETR/saida/teste_corte23_annotated.mp4 /cbf/'Video Tracking'/video_tracking_soccer/RF-DETR/saida/teste_corte23_annotated.mp4
 scp -i id_ed root@62.238.86.60:/root/video_tracking_soccer/RF-DETR/saida/teste_corte736_annotated.mp4 /cbf/'Video Tracking'/video_tracking_soccer/RF-DETR/saida/teste_corte736_annotated.mp4
 
+python prever.py --csv wdo.csv --abertura 5525 --maxima-atual 5550 --minima-atual 5509
