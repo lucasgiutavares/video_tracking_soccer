@@ -33,8 +33,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import json
+
 import cv2
 import numpy as np
+
+from team_metrics import (EVENT_FIELDS, METRIC_FIELDS, MetricsConfig, TeamMetrics,
+                          draw_metrics_panel, metrics_panel_height)
 
 HF_REPO = "julianzu9612/RFDETR-Soccernet"
 
@@ -1073,30 +1078,49 @@ def draw_pitch_keypoints(img: np.ndarray, mapper: PitchMapper) -> None:
                     max(0.4, img.shape[0] / 2700), (255, 0, 255), 1, cv2.LINE_AA)
 
 
+RADAR_PAD = 3.0  # metros de gramado desenhados fora das linhas
+
+
+def radar_box(H: int, W: int) -> tuple[int, int, int, int]:
+    """Posição e tamanho (x0, y0, largura, altura) do minimapa no canto inferior direito."""
+    s = H / 1080
+    m, pw, inner = int(20 * s), int(480 * s), int(14 * s)
+    title_h, legend_h = int(44 * s), int(34 * s)
+    scale = (pw - 2 * inner) / (PITCH_LENGTH + 2 * RADAR_PAD)
+    fh = int((PITCH_WIDTH + 2 * RADAR_PAD) * scale)
+    ph = title_h + fh + legend_h + inner
+    return W - m - pw, H - m - ph, pw, ph
+
+
 def draw_radar(img: np.ndarray, pts: np.ndarray | None, det: Detections, names: list[str],
                teams: np.ndarray, team_colors: list | None, holder: int | None,
+<<<<<<< Updated upstream
                shapes: dict | None = None) -> None:
+=======
+               flags: np.ndarray | None = None, metrics: dict | None = None) -> None:
+>>>>>>> Stashed changes
     """Painel no canto inferior direito com a posição dos atletas no campo (vista de cima).
 
     `pts` são as posições em metros de cada detecção (None = campo não identificado;
-    NaN = posição removida pelo filtro de velocidade).
+    NaN = posição removida pelo filtro de velocidade). `flags` marca as posições corrigidas
+    (interpoladas) pelo filtro, desenhadas com um halo branco.
 
     Jogadores: círculo na cor da equipe (contorno vermelho = jogador com a bola).
     Goleiros: quadrado na cor da equipe. Árbitros: círculo preto. Bola: círculo amarelo.
+    Com `metrics` (indicadores coletivos): contorno do bloco (convex hull) e centroide (X)
+    de cada equipe, e a linha de impedimento da equipe que defende.
     """
     H, W = img.shape[:2]
     s = H / 1080
     font = cv2.FONT_HERSHEY_SIMPLEX
     t1, t2 = max(1, int(2 * s)), max(1, int(1.5 * s))
-    m, pw = int(20 * s), int(480 * s)
     inner = int(14 * s)                      # margem interna do painel
-    title_h, legend_h = int(44 * s), int(34 * s)
-    pad = 3.0                                # metros de gramado fora das linhas
+    title_h = int(44 * s)
+    pad = RADAR_PAD
+    x0, y0, pw, ph = radar_box(H, W)
     fw = pw - 2 * inner                      # largura do desenho do campo
     scale = fw / (PITCH_LENGTH + 2 * pad)
     fh = int((PITCH_WIDTH + 2 * pad) * scale)
-    ph = title_h + fh + legend_h + inner
-    x0, y0 = W - m - pw, H - m - ph
     if x0 < 0 or y0 < 0:
         return
     roi = img[y0:y0 + ph, x0:x0 + pw]
@@ -1146,6 +1170,22 @@ def draw_radar(img: np.ndarray, pts: np.ndarray | None, det: Detections, names: 
             cv2.circle(img, c, r, color, -1, cv2.LINE_AA)
             cv2.circle(img, c, r, ring, ring_w, cv2.LINE_AA)
 
+    halo_r, halo_w = r + max(2, int(4 * s)), max(1, int(1.5 * s))
+
+    def halo(c) -> None:
+        """Anel branco em volta de uma posição corrigida pelo filtro de velocidade."""
+        cv2.circle(img, c, halo_r, (255, 255, 255), halo_w, cv2.LINE_AA)
+
+    # legenda da posição corrigida, alinhada à direita na linha do título
+    if flags is not None:
+        label = "Corrigido"
+        (tw, _), _ = cv2.getTextSize(label, font, 0.5 * s, t2)
+        tx = x0 + pw - inner - tw
+        c = (tx - int(8 * s) - halo_r, y0 + int(26 * s))
+        cv2.circle(img, c, r, (150, 150, 150), -1, cv2.LINE_AA)
+        halo(c)
+        cv2.putText(img, label, (tx, y0 + int(32 * s)), font, 0.5 * s, (255, 255, 255), t2, cv2.LINE_AA)
+
     # legenda
     ly = y0 + title_h + fh + int(24 * s)
     items = []
@@ -1165,6 +1205,7 @@ def draw_radar(img: np.ndarray, pts: np.ndarray | None, det: Detections, names: 
         cv2.putText(img, "campo nao identificado", (fx0 + int(10 * s), fy0 + int(26 * s)), font,
                     0.6 * s, (255, 255, 255), t2, cv2.LINE_AA)
         return
+<<<<<<< Updated upstream
     # métricas coletivas: área ocupada (hull) e linha de impedimento de cada equipe
     if shapes and team_colors:
         for t, hull in shapes.get("hull", {}).items():
@@ -1177,6 +1218,29 @@ def draw_radar(img: np.ndarray, pts: np.ndarray | None, det: Detections, names: 
                 p1 = (a[0], a[1] + (b[1] - a[1]) * k // 12)
                 p2 = (a[0], a[1] + (b[1] - a[1]) * (k + 1) // 12)
                 cv2.line(img, p1, p2, color, max(1, int(2 * s)), cv2.LINE_AA)
+=======
+    if metrics and team_colors:
+        for t in (0, 1):
+            hull = metrics["_hull"][t]
+            if hull is not None:
+                poly = np.array([px(p) for p in hull], np.int32).reshape(-1, 1, 2)
+                cv2.polylines(img, [poly], True, team_colors[t], max(1, int(2 * s)), cv2.LINE_AA)
+            c = metrics["_centroid"][t]
+            if c is not None:
+                cx, cy = px(c)
+                k = max(3, int(6 * s))
+                for d in ((k, k), (k, -k)):
+                    cv2.line(img, (cx - d[0], cy - d[1]), (cx + d[0], cy + d[1]), team_colors[t],
+                             max(1, int(2 * s)), cv2.LINE_AA)
+        dfd = metrics["_defending"]
+        if dfd >= 0 and np.isfinite(metrics["_offside"][dfd]):
+            xo = float(metrics["_offside"][dfd])
+            ya, yb = px((xo, 0))[1], px((xo, PITCH_WIDTH))[1]
+            xp = px((xo, 0))[0]
+            for yy in range(ya, yb, max(4, int(10 * s))):  # tracejada
+                cv2.line(img, (xp, yy), (xp, min(yb, yy + max(2, int(5 * s)))), team_colors[dfd],
+                         max(1, int(2 * s)), cv2.LINE_AA)
+>>>>>>> Stashed changes
     order = sorted(range(len(det)), key=lambda i: class_name(names, int(det.class_id[i])) == "ball")
     for i in order:  # bola por último, por cima dos atletas
         x, y = pts[i]
@@ -1187,7 +1251,10 @@ def draw_radar(img: np.ndarray, pts: np.ndarray | None, det: Detections, names: 
         color = team_colors[team] if team >= 0 and team_colors else CLASS_COLORS.get(name, FALLBACK_COLOR)
         ring, ring_w = ((0, 0, 255), 2) if i == holder else \
             (((255, 255, 255), 1) if name == "referee" else ((0, 0, 0), 1))
-        marker(px((x, y)), name, color, ring, ring_w)
+        c = px((x, y))
+        if flags is not None and flags[i] == POS_INTERP:
+            halo(c)
+        marker(c, name, color, ring, ring_w)
 
 
 # --------------------------------------------------------------------------- #
@@ -1217,6 +1284,7 @@ class FrameRecord:
         self.pending = 0                                 # posições ainda sem decisão
         self.imgs: list[np.ndarray] = []                 # quadros de vídeo à espera deste registro
         self.released = False
+<<<<<<< Updated upstream
         self.ball_state = ""      # detectada | prevista (BallTracker) | "" sem bola
         self.ball_aerial = False  # bola provavelmente no alto: projeção no gramado não vale
 
@@ -1262,6 +1330,11 @@ class ImageTracker:
         for k in people:
             self.tracks[int(tids[k])] = (det.xyxy[k].copy(), ts)
         return tids
+=======
+        self.H: np.ndarray | None = None                 # homografia usada neste quadro
+        self.poss_team = -1                              # equipe com a posse neste quadro
+        self.metrics: dict | None = None                 # indicadores coletivos (team_metrics)
+>>>>>>> Stashed changes
 
 
 class _Track:
@@ -3575,7 +3648,18 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                              max_jump=args.pitch_max_jump, smooth=args.pitch_smooth,
                              flow=not args.no_pitch_flow, flow_max_age=args.pitch_flow_max_age)
         pitch_path = out_dir / f"{stem}_pitch.csv"
+    metrics, metrics_path, events_path, summary_path = None, None, None, None
+    if mapper and teams_clf and not args.no_team_metrics:
+        cfg = MetricsConfig(attack_a=args.team_a_attacks, grid=args.metrics_grid,
+                            pressure_radius=args.pressure_radius, local_radius=args.local_radius)
+        metrics = TeamMetrics(cfg, names, (W, H))
+        metrics_path = out_dir / f"{stem}_team_metrics.csv"
+        events_path = out_dir / f"{stem}_team_events.csv"
+        summary_path = out_dir / f"{stem}_team_summary.json"
+    elif args.pitch and not args.no_team_metrics:
+        print("[coletivo] indicadores coletivos precisam das equipes (posse ativa); desativados")
     speed_filter = None
+<<<<<<< Updated upstream
     if mapper and args.max_speed > 0:
         speed_filter = PitchSpeedFilter(names, args.max_speed, args.max_gap)
     team_metrics, tm_path, tm_ev_path = None, None, None
@@ -3590,6 +3674,12 @@ def run(args: argparse.Namespace, detector=None) -> dict:
         tm_ev_path = out_dir / f"{stem}_team_events.csv"
     elif not args.no_team_metrics and not (mapper and teams_clf):
         print("[metricas] métricas coletivas precisam de --pitch e das equipes (posse ativa); desativadas")
+=======
+    if mapper and (args.max_speed > 0 or metrics):
+        # os indicadores coletivos usam o track_id do filtro; com --max-speed 0 ele só associa
+        speed_filter = PitchSpeedFilter(names, args.max_speed if args.max_speed > 0 else float("inf"),
+                                        args.max_gap, args.track_match_dist)
+>>>>>>> Stashed changes
 
     sink = None
     if not args.no_video:
@@ -3618,6 +3708,7 @@ def run(args: argparse.Namespace, detector=None) -> dict:
         pitch_writer.writeheader()
     pitch_frames_ok = 0
     pitch_sources: Counter[str] = Counter()
+<<<<<<< Updated upstream
     tm_fh = open(tm_path, "w", newline="") if tm_path else None
     tm_writer = csv.DictWriter(tm_fh, fieldnames=TEAM_METRIC_FIELDS) if tm_fh else None
     tm_raw_path = out_dir / f"{stem}_team_metrics_raw.csv" if tm_path else None
@@ -3648,6 +3739,16 @@ def run(args: argparse.Namespace, detector=None) -> dict:
         pl_writer.writerows(team_metrics.player_rows)
         rec.metrics, rec.shapes = team_metrics.last, team_metrics.shapes
         write_events()
+=======
+    met_fh = open(metrics_path, "w", newline="") if metrics else None
+    met_writer = csv.DictWriter(met_fh, fieldnames=METRIC_FIELDS, extrasaction="ignore") if met_fh else None
+    ev_fh = open(events_path, "w", newline="") if metrics else None
+    ev_writer = csv.DictWriter(ev_fh, fieldnames=EVENT_FIELDS) if ev_fh else None
+    if met_writer:
+        met_writer.writeheader()
+        ev_writer.writeheader()
+    show_metrics_panel = bool(metrics) and not args.no_metrics_panel
+>>>>>>> Stashed changes
 
     def fmt(v) -> float | str:
         return round(float(v), 2) if np.isfinite(v) else ""
@@ -3681,18 +3782,38 @@ def run(args: argparse.Namespace, detector=None) -> dict:
     def finish_img(rec: FrameRecord, img: np.ndarray) -> None:
         if mapper and not args.no_radar:
             draw_radar(img, rec.pts, rec.det, names, rec.teams,
+<<<<<<< Updated upstream
                        teams_clf.colors if teams_clf else None, rec.holder, rec.shapes)
         if team_metrics and not args.no_team_panel:
             s = img.shape[0] / 1080
             # acima do painel de posse (165 px de altura + margens, em 1080p)
             draw_team_panel(img, rec.metrics, teams_clf.colors, img.shape[0] - int(205 * s))
+=======
+                       teams_clf.colors if teams_clf else None, rec.holder,
+                       rec.flag if speed_filter and args.max_speed > 0 else None, rec.metrics)
+        if show_metrics_panel:
+            ih, iw = img.shape[:2]
+            rx, ry, rw, _ = radar_box(ih, iw)
+            ph = metrics_panel_height(ih)
+            top = ry - int(12 * ih / 1080) - ph if not args.no_radar else ih - int(20 * ih / 1080) - ph
+            draw_metrics_panel(img, rec.metrics, metrics, teams_clf.colors, (rx, top, rw, ph))
+>>>>>>> Stashed changes
         sink.write(img)
 
     def release() -> None:
         """Grava, em ordem, os quadros cujas posições no campo já estão decididas."""
+<<<<<<< Updated upstream
         while queue_ and queue_[0].pending == 0:
             rec = queue_.popleft()
             update_team_metrics(rec)
+=======
+        while queue and queue[0].pending == 0:
+            rec = queue.popleft()
+            if metrics:
+                met_writer.writerow(metrics.update(rec, rec.poss_team))
+                for ev in metrics.pop_events():
+                    ev_writer.writerow(ev)
+>>>>>>> Stashed changes
             write_rows(rec)
             for img in rec.imgs:
                 finish_img(rec, img)
@@ -3784,6 +3905,7 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                         "pct_A": round(pct[0], 2), "pct_B": round(pct[1], 2),
                     })
                 last_rec = FrameRecord(idx, ts, det, last_teams, tracker.holder if tracker else None,
+<<<<<<< Updated upstream
                                        pitch_pts,
                                        H=mapper.H.copy() if mapper and mapper.valid else None,
                                        poss=tracker.team if tracker else None,
@@ -3800,6 +3922,12 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                     if (BallTracker._near_player((det.xyxy[b, :2] + det.xyxy[b, 2:]) / 2, hb[None])
                             and np.isfinite(last_rec.raw[last_rec.holder]).all()):
                         last_rec.pts[b] = last_rec.raw[last_rec.holder]
+=======
+                                       pitch_pts)
+                last_rec.poss_team = tracker.team if tracker else -1
+                if mapper and mapper.valid:
+                    last_rec.H = mapper.H.copy()
+>>>>>>> Stashed changes
                 if speed_filter:
                     speed_filter.update(last_rec)
                 queue_.append(last_rec)
@@ -3836,6 +3964,7 @@ def run(args: argparse.Namespace, detector=None) -> dict:
     cap.release()
     if sink:
         sink.close()
+<<<<<<< Updated upstream
     for f in (poss_fh, pitch_fh, tm_fh, tm_raw_fh, tm_ev_fh, pl_fh):
         if f:
             f.close()
@@ -3851,6 +3980,24 @@ def run(args: argparse.Namespace, detector=None) -> dict:
             w = csv.DictWriter(fh, fieldnames=["metrica", *TEAM_KEYS])
             w.writeheader()
             w.writerows(team_metrics.team_summary())
+=======
+    if poss_fh:
+        poss_fh.close()
+    if pitch_fh:
+        pitch_fh.close()
+    team_summary = None
+    if metrics:
+        if last_rec is not None:
+            metrics.finish(last_rec.idx, last_rec.ts)
+            for ev in metrics.pop_events():
+                ev_writer.writerow(ev)
+        met_fh.close()
+        ev_fh.close()
+        team_summary = metrics.summary()
+        with open(summary_path, "w", encoding="utf-8") as fh:
+            json.dump(team_summary, fh, ensure_ascii=False, indent=2,
+                      default=lambda o: o.item() if hasattr(o, "item") else str(o))
+>>>>>>> Stashed changes
 
     elapsed = time.time() - t0
     print(f"\n[ok] {frames_done} quadros analisados em {elapsed:.1f}s "
@@ -3890,6 +4037,7 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                   f"{sf.n_interp} interpoladas, {sf.n_removed} removidas")
             pitch.update(speed_checked=sf.n_checked, speed_interpolated=sf.n_interp,
                          speed_removed=sf.n_removed)
+<<<<<<< Updated upstream
     team = None
     if team_metrics:
         team = {"means": team_metrics.means(), "events": {f"{e}_{t}": n for (e, t), n in n_events.items()},
@@ -3943,6 +4091,27 @@ def print_team_summary(tm: TeamMetrics, n_events: Counter, path: Path, ev_path: 
     if n_events:
         print("  eventos: " + ", ".join(f"{e} {t}={n}" for (e, t), n in sorted(n_events.items())))
     print(f"  eventos (CSV): {ev_path}")
+=======
+    if team_summary:
+        print(f"\nIndicadores coletivos (CSV: {metrics_path}, eventos: {events_path}, "
+              f"resumo: {summary_path}):")
+
+        def show(v, unit=""):
+            return "--" if v is None else f"{v}{unit}"
+        for t in (0, 1):
+            ts_ = team_summary["teams"][TEAM_SHORT[t]]
+            mn = ts_["means"]
+            print(f"  {TEAM_NAMES[t]}: compr. {show(mn['length'], ' m')}, larg. {show(mn['width'], ' m')}, "
+                  f"area {show(mn['hull_area'], ' m2')}, linha def. {show(mn['def_line'], ' m')}, "
+                  f"controle {show(mn['pitch_control_pct'], '%')}, formacao {show(ts_['formation_mode'])}")
+            print(f"    passes {ts_['passes_completed']} ({show(ts_['pass_accuracy_pct'], '%')} certos, "
+                  f"{ts_['progressive_passes']} progressivos), perdas {ts_['losses']}, "
+                  f"recuperacoes {ts_['recoveries']}, PPDA {show(ts_['ppda'])}, "
+                  f"contra-ataques {ts_['counter_attacks']}")
+    return {"frames": frames_done, "counts": dict(counts), "csv": str(csv_path),
+            "video": str(video_path) if sink else None, "possession": possession, "pitch": pitch,
+            "team_metrics": team_summary}
+>>>>>>> Stashed changes
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4038,6 +4207,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--track-match-dist", type=float, default=1.0,
                    help="distância máx. entre os pés de um atleta em quadros analisados seguidos, "
                         "em alturas de caixa, para considerá-lo o mesmo (padrão 1)")
+<<<<<<< Updated upstream
     g = p.add_argument_group("métricas coletivas (com --pitch e posse ativa)")
     g.add_argument("--no-team-metrics", action="store_true", help="não calcula as métricas coletivas")
     g.add_argument("--no-team-panel", action="store_true", help="calcula, mas não desenha o painel no vídeo")
@@ -4062,6 +4232,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="mínimo de jogadores de linha para comprimento, largura, hull e stretch (padrão 4)")
     g.add_argument("--kin-sigma-acc", type=float, default=3.0,
                    help="aceleração aleatória (m/s²) do modelo do Kalman (padrão 3); maior = reage mais rápido")
+=======
+    p.add_argument("--no-team-metrics", action="store_true",
+                   help="não calcula os indicadores coletivos (com --pitch eles são calculados por padrão)")
+    p.add_argument("--no-metrics-panel", action="store_true",
+                   help="não desenha o painel de indicadores coletivos no vídeo")
+    p.add_argument("--team-a-attacks", choices=("auto", "right", "left"), default="auto",
+                   help="sentido de ataque da equipe A no campo de referência (padrão: auto)")
+    p.add_argument("--metrics-grid", type=float, default=1.0,
+                   help="lado da célula (m) da grade de Voronoi e pitch control (padrão 1)")
+    p.add_argument("--pressure-radius", type=float, default=5.0,
+                   help="raio (m) em volta do portador da bola para contar marcadores (padrão 5)")
+    p.add_argument("--local-radius", type=float, default=15.0,
+                   help="raio (m) em volta da bola para a superioridade numérica (padrão 15)")
+>>>>>>> Stashed changes
     return p
 
 

@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analisador Tático</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: mesa de análise de transmissão — técnica, direta, sem enfeite.
+   IDEA: o telestrador do comentarista: vídeo grande, giz por cima, painel de botões ao lado.
+   PICTURE: o próprio vídeo com as camadas desenhadas; nada antes dele.
+   COLOUR and TYPE: grafite profundo no palco, giz branco + cores dos times vindas do vídeo, acento coral; Barlow Condensed (placar) + Barlow.
+   LAYOUT: palco à esquerda, painel de camadas à direita, transporte embaixo; empilha abaixo de 900px. */
+:root{color-scheme:light dark;
+--bg:light-dark(#eef0f2,#0f1215);--panel:light-dark(#ffffff,#171b20);--line:light-dark(#d9dde2,#262c33);
+--ink:light-dark(#14181c,#eef1f4);--mute:light-dark(#5b6570,#93a0ad);--accent:#ff5f45;--stage:#07090b;--chip:light-dark(#f1f3f5,#1f252c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Barlow Condensed",Barlow,sans-serif;letter-spacing:.01em}
+button,select,input{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto minmax(0,1fr) auto;gap:0;height:100vh;min-height:560px}
+header{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{margin:0;font-size:26px;font-weight:700;line-height:1;margin-right:auto}
+.file{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--chip);cursor:pointer;font-weight:600}
+.file:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+.file small{font-weight:400;color:var(--mute);max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file.ok{border-color:var(--accent)}
+.stage{position:relative;background:var(--stage);overflow:hidden;touch-action:none}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.stage video{object-fit:contain}
+.stage canvas.drawing{cursor:crosshair}
+.empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;color:#cfd6dd;text-align:center}
+.empty .drop{border:2px dashed #3a434d;border-radius:16px;padding:32px clamp(16px,4vw,48px);max-width:560px}
+.empty h2{font-size:34px;margin:0 0 8px;color:#fff;line-height:1.05}
+.empty p{margin:6px 0;color:#9aa6b2}
+.empty[hidden]{display:none}
+.stage.over .drop{border-color:var(--accent);background:#ff5f4514}
+.toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:8px;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s;max-width:90%;text-align:center}
+.toast.on{opacity:1}
+aside{grid-row:2/4;grid-column:2;border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:0 0 24px}
+.tabs{display:flex;position:sticky;top:0;background:var(--panel);z-index:2;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;min-height:46px;border:0;background:none;font-family:"Barlow Condensed",Barlow,system-ui,sans-serif;font-size:18px;font-weight:600;color:var(--mute);border-bottom:3px solid transparent;cursor:pointer}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.pane{padding:6px 16px}
+.pane[hidden]{display:none}
+.grp{padding:12px 0;border-bottom:1px solid var(--line)}
+.grp:last-child{border-bottom:0}
+.grp h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--mute)}
+.row{display:flex;align-items:center;gap:10px;min-height:36px}
+.row label{flex:1}
+.tog{display:flex;align-items:center;gap:10px;min-height:38px;cursor:pointer}
+.tog input{width:20px;height:20px;accent-color:var(--accent);flex:none}
+.tog .sw{width:12px;height:12px;border-radius:3px;flex:none}
+.tog small{color:var(--mute);margin-left:auto}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{flex:1;min-height:38px;border:0;background:none;cursor:pointer;font-weight:500}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+input[type=range]{width:100%;accent-color:var(--accent);min-height:32px}
+select,input[type=number],input[type=text]{min-height:38px;border:1px solid var(--line);border-radius:8px;background:var(--chip);padding:0 10px;font-size:16px}
+input[type=color]{width:38px;height:34px;border:1px solid var(--line);border-radius:8px;background:none;padding:2px;cursor:pointer}
+.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.tools button{min-height:56px;border:1px solid var(--line);border-radius:10px;background:var(--chip);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:13px;font-weight:600;padding:6px}
+.tools button svg{width:22px;height:22px}
+.tools button[aria-pressed=true]{border-color:var(--accent);background:#ff5f451f;color:var(--accent)}
+.btn{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--chip);cursor:pointer;font-weight:600}
+.btn:disabled{opacity:.45;cursor:default}
+.hint{font-size:13px;color:var(--mute);margin:6px 0 0}
+.team{display:flex;align-items:center;gap:8px;min-height:42px}
+.team input[type=text]{flex:1;min-width:0}
+.live{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:4px}
+.live div{background:var(--chip);border-radius:8px;padding:6px 8px}
+.live b{display:block;font:600 24px/1 "Barlow Condensed",Barlow,system-ui,sans-serif}
+.live span{font-size:12px;color:var(--mute)}
+.transport{grid-column:1;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--panel);border-top:1px solid var(--line);flex-wrap:wrap}
+.transport .tl{flex:1 1 240px;position:relative;display:flex;align-items:center}
+.transport .tl canvas{position:absolute;left:0;right:0;bottom:2px;height:6px;width:100%;pointer-events:none;border-radius:3px}
+.ic{width:44px;height:44px;border:0;border-radius:50%;background:var(--chip);cursor:pointer;display:grid;place-items:center;flex:none}
+.ic.main{background:var(--accent);color:#fff}
+.ic svg{width:20px;height:20px}
+.time{font:600 18px/1 "Barlow Condensed",Barlow,system-ui,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums}
+.time small{color:var(--mute);font-weight:500}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+kbd{font:12px/1 Barlow;border:1px solid var(--line);border-radius:4px;padding:2px 5px;background:var(--chip)}
+.badge{position:absolute;left:12px;bottom:12px;background:#000b;color:#fff;padding:6px 10px;border-radius:6px;font-size:13px;pointer-events:none;max-width:calc(100% - 24px)}
+.badge[hidden]{display:none}
+.badge.err{background:#b3261e}
+.info{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:0;font-size:14px}
+.info dt{color:var(--mute)}.info dd{margin:0;overflow-wrap:anywhere}
+.warn{margin:8px 0 0;padding:8px 10px;border-radius:8px;background:#ff5f451a;border:1px solid #ff5f4566;font-size:14px}
+.progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--accent);transform-origin:left;transform:scaleX(0);transition:transform .2s}
+@media(max-width:900px){
+ .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto;height:auto}
+ .stage{aspect-ratio:16/9}
+ aside{grid-row:auto;grid-column:1;border-left:0;border-top:1px solid var(--line);overflow:visible}
+ .transport{grid-column:1;order:3}
+ aside{order:4}
+ .transport .tl{flex-basis:100%;order:-1}
+ header h1{font-size:22px;width:100%}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <h1>Analisador tático</h1>
+  <label class="file" id="fVideo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-3v10l-4-3"/></svg>Vídeo <small>nenhum</small><input type="file" accept="video/*"></label>
+  <label class="file" id="fCsv"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>Detecções CSV <small>nenhum</small><input type="file" accept=".csv,text/csv"></label>
+</header>
+
+<main class="stage" id="stage">
+  <video id="vid" playsinline muted preload="auto"></video>
+  <canvas id="ov"></canvas>
+  <div class="empty" id="empty"><div class="drop">
+    <h2>Arraste o vídeo e o CSV para cá</h2>
+    <p>Use o vídeo original e o arquivo <b>*_detections.csv</b> gerado pelo <b>detect_soccer.py</b>.</p>
+    <p>Os arquivos ficam no seu navegador; nada é enviado.</p>
+  </div></div>
+  <div class="toast" id="toast"></div>
+  <div class="badge" id="badge" hidden></div>
+  <div class="progress" id="prog"></div>
+</main>
+
+<aside>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="dados">Dados</button>
+    <button role="tab" aria-selected="false" data-tab="tatico">Tático</button>
+    <button role="tab" aria-selected="false" data-tab="desenho">Desenho</button>
+  </div>
+
+  <section class="pane" id="dados">
+    <div class="grp">
+      <h3>Neste quadro</h3>
+      <div class="live" id="live"></div>
+    </div>
+    <div class="grp" id="classList"><h3>Classes</h3></div>
+    <div class="grp">
+      <h3>Arquivos carregados</h3>
+      <dl class="info" id="info"><dt>Vídeo</dt><dd>—</dd><dt>CSV</dt><dd>—</dd></dl>
+      <div id="warns"></div>
+    </div>
+    <div class="grp">
+      <h3>Marcação</h3>
+      <div class="seg" id="segStyle"><button data-v="ellipse" aria-pressed="true">Elipse no pé</button><button data-v="box" aria-pressed="false">Caixa</button><button data-v="dot" aria-pressed="false">Ponto</button></div>
+      <div class="row" style="margin-top:8px"><label for="colorBy">Cor por</label><select id="colorBy"><option value="team">Time</option><option value="class">Classe</option></select></div>
+    </div>
+    <div class="grp">
+      <h3>Rótulos</h3>
+      <label class="tog"><input type="checkbox" data-k="lblId" checked>Número do rastreio</label>
+      <label class="tog"><input type="checkbox" data-k="lblClass">Classe</label>
+      <label class="tog"><input type="checkbox" data-k="lblConf">Confiança</label>
+    </div>
+    <div class="grp">
+      <h3>Confiança mínima <span id="confV" class="num"></span></h3>
+      <input type="range" id="conf" min="0" max="0.95" step="0.05" value="0.3">
+    </div>
+    <div class="grp">
+      <h3>Rastros</h3>
+      <label class="tog"><input type="checkbox" data-k="trailBall" checked>Trajetória da bola</label>
+      <label class="tog"><input type="checkbox" data-k="trailPlayers">Trajetória dos jogadores</label>
+      <div class="row"><label for="trailLen">Duração</label><input type="range" id="trailLen" min="0.5" max="8" step="0.5" value="2" style="flex:1"><span id="trailV" class="num"></span></div>
+    </div>
+    <div class="grp">
+      <h3>Alinhamento com o vídeo</h3>
+      <div class="row"><label for="srcW">Largura do vídeo que gerou o CSV</label><input type="number" id="srcW" min="100" step="1" style="width:96px"></div>
+      <div class="row"><label for="offset">Deslocamento (quadros)</label><input type="number" id="offset" step="1" value="0" style="width:96px"></div>
+      <p class="hint">Detectado automaticamente; ajuste só se as marcações estiverem fora do lugar.</p>
+    </div>
+  </section>
+
+  <section class="pane" id="tatico" hidden>
+    <div class="grp">
+      <h3>Times (pela cor do uniforme)</h3>
+      <div id="teams"><p class="hint">Carregue vídeo e CSV para separar os times.</p></div>
+      <button class="btn" id="recluster" disabled style="margin-top:6px">Separar times de novo</button>
+    </div>
+    <div class="grp">
+      <h3>Estrutura do time</h3>
+      <label class="tog"><input type="checkbox" data-k="hull">Área ocupada (polígono)</label>
+      <label class="tog"><input type="checkbox" data-k="net">Rede de apoio (companheiros próximos)</label>
+      <label class="tog"><input type="checkbox" data-k="centroid">Centro do time</label>
+      <div class="seg" id="segTeam" style="margin-top:6px"><button data-v="both" aria-pressed="true">Ambos</button><button data-v="0" aria-pressed="false">Time A</button><button data-v="1" aria-pressed="false">Time B</button></div>
+    </div>
+    <div class="grp">
+      <h3>Espaço e bola</h3>
+      <label class="tog"><input type="checkbox" data-k="voronoi">Zonas de controle (Voronoi)</label>
+      <label class="tog"><input type="checkbox" data-k="nearest">Jogador mais próximo da bola</label>
+      <p class="hint">As medidas são na imagem, não em metros: a perspectiva da câmera distorce distâncias no fundo do campo.</p>
+    </div>
+  </section>
+
+  <section class="pane" id="desenho" hidden>
+    <div class="grp">
+      <h3>Ferramenta</h3>
+      <div class="tools" id="tools">
+        <button data-t="none" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 3 7 17 2-7 7-2z"/></svg>Selecionar</button>
+        <button data-t="spot" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="18" rx="8" ry="3"/><path d="M12 3v12"/></svg>Destacar jogador</button>
+        <button data-t="link" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="7" r="2.5"/><path d="M7 15.5 17 8.5"/></svg>Ligar jogadores</button>
+        <button data-t="run" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="18" r="2.5"/><path d="M7 16c4-1 6-5 12-10M14 6h5v5"/></svg>Seta do jogador</button>
+        <button data-t="arrow" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20 20 4M11 4h9v9"/></svg>Seta livre</button>
+        <button data-t="zone" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg>Zona</button>
+        <button data-t="free" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c3-6 5 2 8-4s5-6 10-3"/></svg>Mão livre</button>
+        <button data-t="text" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 5h14M12 5v15"/></svg>Texto</button>
+      </div>
+      <p class="hint" id="toolHint">Clique num jogador para ver os dados dele.</p>
+    </div>
+    <div class="grp">
+      <div class="row"><label for="dColor">Cor</label><input type="color" id="dColor" value="#ffffff"></div>
+      <div class="row"><label for="dDur">Visível por</label><select id="dDur"><option value="3">3 s</option><option value="6" selected>6 s</option><option value="15">15 s</option><option value="0">Sempre</option></select></div>
+      <div class="row" id="textRow" hidden><label for="dText">Texto</label><input type="text" id="dText" value="Espaço" style="width:140px"></div>
+      <p class="hint">Os desenhos presos a jogadores acompanham o movimento deles. Pausar antes de desenhar facilita.</p>
+    </div>
+    <div class="grp" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" id="undo">Desfazer <kbd>Ctrl Z</kbd></button>
+      <button class="btn" id="clear">Limpar tudo</button>
+      <button class="btn" id="snap">Salvar quadro (PNG)</button>
+      <button class="btn" id="rec">Gravar clipe</button>
+      <p class="hint" style="width:100%;margin:0">Gravar clipe toca o vídeo a partir daqui e grava com as camadas; clique de novo para parar. Sai em WebM.</p>
+    </div>
+    <div class="grp">
+      <h3>Atalhos</h3>
+      <p class="hint"><kbd>Espaço</kbd> tocar/pausar · <kbd>←</kbd><kbd>→</kbd> quadro a quadro · <kbd>Shift</kbd>+setas 1 s · <kbd>Esc</kbd> soltar ferramenta</p>
+    </div>
+  </section>
+</aside>
+
+<div class="transport">
+  <button class="ic" id="back" aria-label="Quadro anterior"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+  <button class="ic main" id="play" aria-label="Tocar"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg></button>
+  <button class="ic" id="fwd" aria-label="Próximo quadro"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+  <div class="tl"><input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Posição"><canvas id="strip"></canvas></div>
+  <span class="time" id="time">0:00.0 <small>/ 0:00 · q 0</small></span>
+  <select id="rate" aria-label="Velocidade"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+</div>
+</div>
+
+<script>
+{
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const vid = $('#vid'), cv = $('#ov'), ctx = cv.getContext('2d'), stage = $('#stage');
+const CLASSES = {ball:{pt:'Bola',c:'#ffe14d'},player:{pt:'Jogador',c:'#5aa9ff'},goalkeeper:{pt:'Goleiro',c:'#4fe08a'},referee:{pt:'Árbitro',c:'#c9ced6'}};
+const PEOPLE = new Set(['player','goalkeeper','referee']);
+
+// ---------- estado ----------
+const S = {style:'ellipse',colorBy:'team',lblId:true,lblClass:false,lblConf:false,conf:0.3,trailBall:true,trailPlayers:false,trailLen:2,
+  hull:false,net:false,centroid:false,voronoi:false,nearest:false,teamSel:'both',show:{ball:true,player:true,goalkeeper:true,referee:true}};
+try{Object.assign(S, JSON.parse(localStorage.getItem('tat-ui')||'{}'))}catch(e){}
+const save = () => {try{localStorage.setItem('tat-ui', JSON.stringify(S))}catch(e){}};
+let D = null;           // dados em arrays compactos (ver buildFromWorker)
+let teams = [{name:'Time A',color:'#ffd23f'},{name:'Time B',color:'#ff4d4d'}];
+let srcW = 0, offset = 0, tool = 'none', drawings = [], draft = null, selected = null, videoFile = null;
+
+const toast = (m, ms=2600) => {const t=$('#toast'); t.textContent=m; t.classList.add('on'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'), ms)};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+
+// ---------- leitura do CSV em segundo plano (Web Worker) ----------
+// Lê o arquivo em partes (sem carregar tudo como texto), ignora linhas inválidas, ordena por quadro,
+// rastreia em tempo linear e devolve arrays compactos.
+const WORKER_SRC = `
+const DEF = ['ball','player','referee','goalkeeper'];
+self.onmessage = async e => {
+  const file = e.data.file;
+  try{
+    let cap = 1<<16, n = 0, skipped = 0, done = 0, head = null, I = null;
+    let F = new Int32Array(cap), X1 = new Float32Array(cap), Y1 = new Float32Array(cap), X2 = new Float32Array(cap), Y2 = new Float32Array(cap),
+        C = new Float32Array(cap), K = new Uint8Array(cap), T = new Int32Array(cap), TM = new Int8Array(cap);
+    const names = [], nIx = new Map(), ratios = [];
+    const grow = () => { cap *= 2; const g = (A, T2) => { const b = new T2(cap); b.set(A); return b; };
+      F=g(F,Int32Array); X1=g(X1,Float32Array); Y1=g(Y1,Float32Array); X2=g(X2,Float32Array); Y2=g(Y2,Float32Array); C=g(C,Float32Array); K=g(K,Uint8Array); T=g(T,Int32Array); TM=g(TM,Int8Array); };
+    const line = L => {
+      if(!L) return; const p = L.split(',');
+      if(!head){ head = p.map(h => h.trim().toLowerCase()); const ix = k => head.indexOf(k);
+        for(const k of ['frame','x1','y1','x2','y2']) if(ix(k) < 0) throw new Error('coluna "' + k + '" ausente (o arquivo usa vírgula como separador?)');
+        I = {f:ix('frame'), t:ix('timestamp'), cn:ix('class_name'), ci:ix('class_id'), c:ix('confidence'), x1:ix('x1'), y1:ix('y1'), x2:ix('x2'), y2:ix('y2'), tid:ix('tracker_id'), team:ix('team')};
+        return; }
+      const f = +p[I.f], x1 = +p[I.x1], y1 = +p[I.y1], x2 = +p[I.x2], y2 = +p[I.y2], c = I.c >= 0 ? +p[I.c] : 1;
+      if(p.length <= Math.max(I.f, I.x1, I.y1, I.x2, I.y2) || !Number.isInteger(f) || f < 0 || !isFinite(x1) || !isFinite(y1) || !isFinite(x2) || !isFinite(y2) || !(x2 > x1) || !(y2 > y1) || !isFinite(c)){ skipped++; return; }
+      let nm = I.cn >= 0 ? (p[I.cn] || '').trim().toLowerCase() : (I.ci >= 0 ? (DEF[+p[I.ci]] || 'class_' + p[I.ci]) : 'player');
+      if(!nm){ skipped++; return; }
+      let k = nIx.get(nm); if(k == null){ if(names.length >= 250){ skipped++; return; } k = names.length; names.push(nm); nIx.set(nm, k); }
+      if(n >= cap) grow();
+      F[n]=f; X1[n]=x1; Y1[n]=y1; X2[n]=x2; Y2[n]=y2; C[n]=c; K[n]=k;
+      const tid = I.tid >= 0 && p[I.tid] !== '' && p[I.tid] != null ? +p[I.tid] : NaN; T[n] = Number.isFinite(tid) ? tid : -1;
+      const tm = I.team >= 0 && p[I.team] !== '' && p[I.team] != null ? +p[I.team] : NaN; TM[n] = tm === 0 || tm === 1 ? tm : -1;
+      if(I.t >= 0){ const ts = +p[I.t]; if(ts > 0 && ratios.length < 20000 && (n % 7 === 0)) ratios.push(f / ts); }
+      n++;
+    };
+    const rd = file.stream().pipeThrough(new TextDecoderStream()).getReader(); let buf = '', last = 0;
+    for(;;){ const {value, done: d} = await rd.read(); if(d) break; buf += value; done += value.length;
+      const parts = buf.split(/\\r?\\n/); buf = parts.pop(); for(const L of parts) line(L);
+      if(done - last > 4e6){ last = done; postMessage({type:'progress', phase:'Lendo CSV', p: Math.min(0.99, done / file.size)}); } }
+    if(buf.trim()) line(buf.trim());
+    if(!head) throw new Error('arquivo vazio');
+    if(!n) throw new Error('nenhuma linha válida');
+    // ordena por quadro, se necessário
+    let sorted = true; for(let i = 1; i < n; i++) if(F[i] < F[i-1]){ sorted = false; break; }
+    if(!sorted){ const o = Array.from({length:n}, (_, i) => i).sort((a, b) => F[a] - F[b]);
+      const pm = (A, T2) => { const b = new T2(n); for(let i = 0; i < n; i++) b[i] = A[o[i]]; return b; };
+      F=pm(F,Int32Array); X1=pm(X1,Float32Array); Y1=pm(Y1,Float32Array); X2=pm(X2,Float32Array); Y2=pm(Y2,Float32Array); C=pm(C,Float32Array); K=pm(K,Uint8Array); T=pm(T,Int32Array); TM=pm(TM,Int8Array); }
+    else { F=F.slice(0,n); X1=X1.slice(0,n); Y1=Y1.slice(0,n); X2=X2.slice(0,n); Y2=Y2.slice(0,n); C=C.slice(0,n); K=K.slice(0,n); T=T.slice(0,n); TM=TM.slice(0,n); }
+    // índice de quadros
+    const afL = [], fsL = []; for(let i = 0; i < n; i++) if(i === 0 || F[i] !== F[i-1]){ afL.push(F[i]); fsL.push(i); } fsL.push(n);
+    const af = Int32Array.from(afL), fStart = Int32Array.from(fsL);
+    const diffs = []; for(let i = 1; i < af.length && diffs.length < 50000; i++) diffs.push(af[i] - af[i-1]); diffs.sort((a, b) => a - b);
+    const step = diffs.length ? diffs[diffs.length >> 1] : 1;
+    ratios.sort((a, b) => a - b); const fps = ratios.length ? ratios[ratios.length >> 1] : 30;
+    let maxX = 0; for(let i = 0; i < n; i++) if(X2[i] > maxX) maxX = X2[i];
+    const stp = Math.max(1, Math.floor(n / 200000)), sx = [], sy = [];
+    for(let i = 0; i < n; i += stp){ sx.push(X2[i]); sy.push(Y2[i]); }
+    sx.sort((a, b) => a - b); sy.sort((a, b) => a - b);
+    const qx = sx[Math.min(sx.length - 1, Math.floor(sx.length * 0.999))], qy = sy[Math.min(sy.length - 1, Math.floor(sy.length * 0.999))];
+    // rastreamento: só os rastreios ainda vivos são comparados (custo linear no tamanho do jogo)
+    postMessage({type:'progress', phase:'Rastreando jogadores', p:0});
+    const ID = new Int32Array(n), PREV = new Int32Array(n).fill(-1), NEXT = new Int32Array(n).fill(-1);
+    const ball = nIx.has('ball') ? nIx.get('ball') : -1; let nT = 0; const label = [];
+    let hasIds = false; for(let i = 0; i < n; i++) if(T[i] >= 0){ hasIds = true; break; }
+    const maxGap = Math.max(step * 4, 20);
+    if(hasIds){ const dense = new Map(), lastRow = new Map();
+      for(let i = 0; i < n; i++){ let key = T[i] >= 0 ? T[i] : -(i + 1), id = dense.get(key);
+        if(id == null){ id = nT++; dense.set(key, id); label.push(T[i] >= 0 ? T[i] : id + 1); }
+        ID[i] = id; const lr = lastRow.get(id); if(lr != null){ PREV[i] = lr; NEXT[lr] = i; } lastRow.set(id, i); } }
+    else { let active = [];
+      for(let fi = 0; fi < af.length; fi++){ const f = af[fi], a = fStart[fi], b = fStart[fi+1];
+        if(fi % 2000 === 0) postMessage({type:'progress', phase:'Rastreando jogadores', p: fi / af.length});
+        active = active.filter(t => f - t.last <= maxGap);
+        for(const isBall of [false, true]){
+          const ds = []; for(let i = a; i < b; i++) if((K[i] === ball) === isBall) ds.push(i);
+          if(!ds.length) continue;
+          const live = active.filter(t => t.ball === isBall), pairs = [];
+          for(let q = 0; q < ds.length; q++){ const i = ds[q], cx = (X1[i] + X2[i]) / 2, cy = (Y1[i] + Y2[i]) / 2, h = Math.max(Y2[i] - Y1[i], isBall ? 60 : 1);
+            for(let j = 0; j < live.length; j++){ const t = live[j], g = f - t.last, px = t.cx + t.vx * g, py = t.cy + t.vy * g;
+              const d = Math.hypot(cx - px, cy - py) / (isBall ? 400 : Math.max(h, t.h)); if(d < (isBall ? 1 : 0.9)) pairs.push([d, q, j]); } }
+          pairs.sort((x, y) => x[0] - y[0]); const uq = new Uint8Array(ds.length), uj = new Uint8Array(live.length);
+          for(const [, q, j] of pairs){ if(uq[q] || uj[j]) continue; uq[q] = 1; uj[j] = 1; const i = ds[q], t = live[j], g = f - t.last, cx = (X1[i] + X2[i]) / 2, cy = (Y1[i] + Y2[i]) / 2;
+            t.vx = 0.6 * t.vx + 0.4 * (cx - t.cx) / g; t.vy = 0.6 * t.vy + 0.4 * (cy - t.cy) / g; t.cx = cx; t.cy = cy; t.h = Y2[i] - Y1[i]; t.last = f;
+            ID[i] = t.id; PREV[i] = t.row; NEXT[t.row] = i; t.row = i; }
+          for(let q = 0; q < ds.length; q++){ if(uq[q]) continue; const i = ds[q], id = nT++; label.push(id + 1);
+            active.push({id, ball:isBall, last:f, cx:(X1[i] + X2[i]) / 2, cy:(Y1[i] + Y2[i]) / 2, vx:0, vy:0, h:Y2[i] - Y1[i], row:i}); ID[i] = id; } } } }
+    // classe e time majoritários por rastreio
+    const nn = names.length, cnt = new Int32Array(nT * nn), tc = new Int32Array(nT), t0 = new Int32Array(nT), t1 = new Int32Array(nT);
+    for(let i = 0; i < n; i++){ const id = ID[i]; cnt[id * nn + K[i]]++; tc[id]++; if(TM[i] === 0) t0[id]++; else if(TM[i] === 1) t1[id]++; }
+    const tCls = new Uint8Array(nT), tTeam = new Int8Array(nT).fill(-1);
+    for(let t = 0; t < nT; t++){ let b = 0; for(let k = 1; k < nn; k++) if(cnt[t * nn + k] > cnt[t * nn + b]) b = k; tCls[t] = b; if(t0[t] + t1[t]) tTeam[t] = t1[t] > t0[t] ? 1 : 0; }
+    const tLabel = Int32Array.from(label);
+    const out = {type:'done', n, F, X1, Y1, X2, Y2, C, K, ID, PREV, NEXT, af, fStart, names, fps, step, maxX, qx, qy, nT, tCls, tTeam, tLabel, tCount:tc, skipped, fixedTeams: t0.some(v => v) || t1.some(v => v)};
+    postMessage(out, [F.buffer, X1.buffer, Y1.buffer, X2.buffer, Y2.buffer, C.buffer, K.buffer, ID.buffer, PREV.buffer, NEXT.buffer, af.buffer, fStart.buffer, tCls.buffer, tTeam.buffer, tLabel.buffer, tc.buffer]);
+  } catch(err){ postMessage({type:'error', message: String(err && err.message || err)}); }
+};`;
+let worker = null;
+function readCSV(file){
+  return new Promise((resolve, reject) => {
+    if(worker) worker.terminate();
+    worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], {type:'text/javascript'})));
+    worker.onmessage = e => { const m = e.data;
+      if(m.type === 'progress'){ $('#prog').style.transform = `scaleX(${m.p})`; showBadge(`${m.phase}… ${Math.round(m.p * 100)}%`); }
+      else if(m.type === 'done'){ $('#prog').style.transform = 'scaleX(0)'; showBadge(''); worker.terminate(); worker = null; resolve(m); }
+      else { $('#prog').style.transform = 'scaleX(0)'; showBadge(''); worker.terminate(); worker = null; reject(new Error(m.message)); } };
+    worker.onerror = e => { reject(new Error(e.message || 'falha ao ler o CSV')); };
+    worker.postMessage({file});
+  });
+}
+function buildFromWorker(m){
+  for(const nm of m.names) if(!CLASSES[nm]) CLASSES[nm] = {pt:nm, c:'#d070ff'};
+  return {...m, firstF: m.af[0], lastF: m.af[m.af.length - 1]};
+}
+const PLAYER = () => D.names.indexOf('player');
+const row = (i, a) => ({i, id:D.ID[i], cls:D.names[D.K[i]], conf:D.C[i], x1:a?a[0]:D.X1[i], y1:a?a[1]:D.Y1[i], x2:a?a[2]:D.X2[i], y2:a?a[3]:D.Y2[i]});
+
+// ---------- tempo -> detecções interpoladas ----------
+function bsearch(a, x){ let lo=0, hi=a.length-1, r=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(a[m]<=x){r=m; lo=m+1;} else hi=m-1; } return r; }
+function detsAt(fr){
+  if(!D) return [];
+  const i = bsearch(D.af, fr); if(i<0) return [];
+  const a = D.af[i], b = i+1 < D.af.length ? D.af[i+1] : null;
+  if(fr - a > D.step*1.5 && !(b!=null && b-a <= D.step*3)) return [];
+  const out = [], lerp = b!=null && fr>a && b-a <= D.step*3, k = lerp ? (fr-a)/(b-a) : 0;
+  for(let j=D.fStart[i]; j<D.fStart[i+1]; j++){
+    const nx = D.NEXT[j];
+    if(lerp && nx>=0 && D.F[nx]===b){ const L=(p,q)=>p+(q-p)*k;
+      out.push(row(j, [L(D.X1[j],D.X1[nx]), L(D.Y1[j],D.Y1[nx]), L(D.X2[j],D.X2[nx]), L(D.Y2[j],D.Y2[nx])])); }
+    else out.push(row(j));
+  }
+  return out;
+}
+const curFrame = () => D ? Math.round(vid.currentTime * D.fps) + offset : 0;
+const visible = r => S.show[r.cls] !== false && r.conf >= S.conf;
+const isPlayerTrack = id => D.names[D.tCls[id]] === 'player';
+const teamOf = r => { if(!isPlayerTrack(r.id)) return null; const t = D.tTeam[r.id]; return t>=0 ? t : null; };
+const colorOf = r => { if(S.colorBy==='team' && r.cls==='player'){ const tm = teamOf(r); if(tm!=null) return teams[tm].color; } return (CLASSES[r.cls]||{c:'#d070ff'}).c; };
+const foot = r => [(r.x1+r.x2)/2, r.y2];
+
+// ---------- geometria da tela ----------
+function mapping(w, h){
+  const vw = vid.videoWidth||16, vh = vid.videoHeight||9, s = Math.min(w/vw, h/vh), k = vw/(srcW||vw);
+  return {s:s*k, ox:(w-vw*s)/2, oy:(h-vh*s)/2, w, h};
+}
+let M = mapping(1,1);
+function resize(){ const r = stage.getBoundingClientRect(), dpr = devicePixelRatio||1;
+  cv.width = Math.round(r.width*dpr); cv.height = Math.round(r.height*dpr); M = mapping(r.width, r.height); M.dpr = dpr; render(); }
+const ro = new ResizeObserver(resize); ro.observe(stage);
+const toScr = (x,y,m=M) => [m.ox + x*m.s, m.oy + y*m.s];
+const toSrc = (sx,sy) => [(sx-M.ox)/M.s, (sy-M.oy)/M.s];
+
+// ---------- desenho ----------
+function hexA(hex, a){ const n=parseInt(hex.slice(1),16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; }
+function arrowHead(c, x1,y1,x2,y2, size){ const a=Math.atan2(y2-y1,x2-x1); c.beginPath(); c.moveTo(x2,y2);
+  c.lineTo(x2-size*Math.cos(a-0.45), y2-size*Math.sin(a-0.45)); c.lineTo(x2-size*Math.cos(a+0.45), y2-size*Math.sin(a+0.45)); c.closePath(); c.fill(); }
+function hull(pts){ if(pts.length<3) return pts.slice(); const p=pts.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]); const lo=[], up=[];
+  for(const q of p){ while(lo.length>=2 && cr(lo[lo.length-2],lo[lo.length-1],q)<=0) lo.pop(); lo.push(q); }
+  for(const q of p.reverse()){ while(up.length>=2 && cr(up[up.length-2],up[up.length-1],q)<=0) up.pop(); up.push(q); }
+  return lo.slice(0,-1).concat(up.slice(0,-1)); }
+
+// célula de Voronoi do ponto i: recorta o polígono pelos semiplanos das mediatrizes (Sutherland–Hodgman)
+function voronoiCell(P, i, poly){
+  const [px,py] = P[i]; let out = poly;
+  for(let j=0;j<P.length && out.length;j++){ if(j===i) continue;
+    const [qx,qy]=P[j], nx=qx-px, ny=qy-py, k=(qx*qx+qy*qy-px*px-py*py)/2, inside=([x,y]) => x*nx+y*ny <= k, res=[];
+    for(let a=0;a<out.length;a++){ const A=out[a], B=out[(a+1)%out.length], ia=inside(A), ib=inside(B);
+      if(ia) res.push(A);
+      if(ia!==ib){ const da=A[0]*nx+A[1]*ny-k, db=B[0]*nx+B[1]*ny-k, t=da/(da-db); res.push([A[0]+(B[0]-A[0])*t, A[1]+(B[1]-A[1])*t]); } }
+    out = res; }
+  return out;
+}
+
+function render(c=ctx, m=M, fr=curFrame()){
+  const dpr = m.dpr||1; c.setTransform(dpr,0,0,dpr,0,0); c.clearRect(0,0,m.w,m.h);
+  if(!D || !vid.videoWidth) return;
+  const sw = srcW||vid.videoWidth; c.save(); c.beginPath(); c.rect(m.ox, m.oy, sw*m.s, vid.videoHeight*sw/vid.videoWidth*m.s); c.clip();
+  const z = Math.max(0.6, Math.min(1.6, m.s * (srcW||vid.videoWidth) / 1600)); // escala dos traços
+  const dets = detsAt(fr).filter(visible);
+  const sc = r => toScr(...foot(r), m);
+  const players = dets.filter(r => r.cls==='player');
+  const groups = [0,1].map(t => players.filter(r => teamOf(r)===t)).map((g,i) => ({i, g}))
+    .filter(o => S.teamSel==='both' || String(o.i)===S.teamSel);
+  const ball = dets.find(r => r.cls==='ball');
+
+  // Voronoi recortado pela área ocupada pelos jogadores
+  if(S.voronoi && players.length>=3){
+    const P = players.map(sc), H = hull(P); const cx=P.reduce((s,p)=>s+p[0],0)/P.length, cy=P.reduce((s,p)=>s+p[1],0)/P.length;
+    const box = H.map(([x,y]) => [cx+(x-cx)*1.15, cy+(y-cy)*1.15]);
+    players.forEach((r,i) => { const cell = voronoiCell(P, i, box); if(cell.length<3) return; const tm = teamOf(r);
+      c.beginPath(); cell.forEach(([x,y],k)=>k?c.lineTo(x,y):c.moveTo(x,y)); c.closePath();
+      c.fillStyle = hexA(tm!=null?teams[tm].color:'#ffffff', 0.18); c.fill(); c.strokeStyle='rgba(255,255,255,.4)'; c.lineWidth=1; c.stroke(); });
+  }
+  // área ocupada / rede / centro
+  for(const {i, g} of groups){
+    const col = teams[i].color, P = g.map(sc); if(P.length<2) continue;
+    if(S.hull && P.length>=3){ const H=hull(P); c.beginPath(); H.forEach(([x,y],k)=>k?c.lineTo(x,y):c.moveTo(x,y)); c.closePath();
+      c.fillStyle=hexA(col,0.14); c.fill(); c.setLineDash([6*z,5*z]); c.strokeStyle=hexA(col,0.9); c.lineWidth=2*z; c.stroke(); c.setLineDash([]); }
+    if(S.net){ c.strokeStyle=hexA(col,0.75); c.lineWidth=1.8*z; const seen=new Set();
+      P.forEach((p,a) => { P.map((q,b)=>[Math.hypot(q[0]-p[0],q[1]-p[1]),b]).filter(x=>x[1]!==a).sort((x,y)=>x[0]-y[0]).slice(0,2)
+        .forEach(([,b]) => { const key=Math.min(a,b)+'-'+Math.max(a,b); if(seen.has(key)) return; seen.add(key);
+          c.beginPath(); c.moveTo(...p); c.lineTo(...P[b]); c.stroke(); }); }); }
+    if(S.centroid){ const x=P.reduce((s,p)=>s+p[0],0)/P.length, y=P.reduce((s,p)=>s+p[1],0)/P.length;
+      c.fillStyle=col; c.strokeStyle='#000'; c.lineWidth=2; c.beginPath(); c.moveTo(x,y-9*z); c.lineTo(x+8*z,y); c.lineTo(x,y+9*z); c.lineTo(x-8*z,y); c.closePath(); c.fill(); c.stroke(); }
+  }
+  // rastros
+  const span = S.trailLen * D.fps;
+  // rastro: segue os elos do rastreio para trás a partir da linha atual (custo proporcional à duração do rastro)
+  const trail = (i, col, w, dash, isBall) => { const P=[]; for(let j=i; j>=0 && D.F[j]>=fr-span; j=D.PREV[j]){ if(D.C[j]<S.conf) continue;
+      P.push(isBall?[(D.X1[j]+D.X2[j])/2,(D.Y1[j]+D.Y2[j])/2]:[(D.X1[j]+D.X2[j])/2, D.Y2[j]]); }
+    P.reverse(); if(P.length<2) return; c.lineWidth=w; c.lineCap='round'; c.lineJoin='round'; c.setLineDash(dash||[]);
+    for(let k=1;k<P.length;k++){ c.strokeStyle=hexA(col, 0.15+0.85*k/P.length); c.beginPath(); c.moveTo(...toScr(...P[k-1],m)); c.lineTo(...toScr(...P[k],m)); c.stroke(); } c.setLineDash([]); };
+  if(S.trailPlayers) for(const r of dets) if(PEOPLE.has(r.cls)) trail(r.i, colorOf(r), 2.2*z, null, false);
+  if(S.trailBall && S.show.ball && D.names.includes('ball')){ const bk = D.names.indexOf('ball'), seen = new Set();
+    for(let fi = bsearch(D.af, fr); fi >= 0 && D.af[fi] >= fr-span; fi--)
+      for(let j=D.fStart[fi]; j<D.fStart[fi+1]; j++) if(D.K[j]===bk && D.C[j]>=S.conf && !seen.has(D.ID[j])){ seen.add(D.ID[j]); trail(j, CLASSES.ball.c, 3*z, [2*z,5*z], true); } }
+  // mais próximo da bola
+  if(S.nearest && ball){ const bp=[(ball.x1+ball.x2)/2,(ball.y1+ball.y2)/2]; let best=null, bd=1e9;
+    for(const r of dets) if(r.cls==='player'||r.cls==='goalkeeper'){ const d=Math.hypot(foot(r)[0]-bp[0], foot(r)[1]-bp[1]); if(d<bd){bd=d; best=r;} }
+    if(best){ const [ax,ay]=toScr(...bp,m), [bx,by]=sc(best); c.strokeStyle='#fff'; c.lineWidth=2*z; c.setLineDash([4*z,4*z]); c.beginPath(); c.moveTo(ax,ay); c.lineTo(bx,by); c.stroke(); c.setLineDash([]);
+      c.strokeStyle=CLASSES.ball.c; c.lineWidth=3*z; c.beginPath(); c.ellipse(bx,by,22*z,7*z,0,0,7); c.stroke(); } }
+
+  // marcações
+  c.font = `600 ${Math.round(13*z)}px "Barlow Condensed", Barlow, sans-serif`; c.textBaseline='middle';
+  for(const r of dets){
+    const col = colorOf(r), [x1,y1] = toScr(r.x1,r.y1,m), [x2,y2] = toScr(r.x2,r.y2,m), cx=(x1+x2)/2, w=x2-x1;
+    const sel = selected===r.id;
+    if(r.cls==='ball'){ const cy=(y1+y2)/2, s=Math.max(7*z, w); c.fillStyle=col; c.strokeStyle='#000'; c.lineWidth=1.5;
+      c.beginPath(); c.moveTo(cx, cy-s*0.8); c.lineTo(cx-s*0.6, cy-s*1.9); c.lineTo(cx+s*0.6, cy-s*1.9); c.closePath(); c.fill(); c.stroke(); continue; }
+    c.strokeStyle=col; c.fillStyle=col; c.lineWidth=(sel?3.5:2.2)*z;
+    if(S.style==='box') c.strokeRect(x1,y1,w,y2-y1);
+    else if(S.style==='ellipse'){ c.beginPath(); c.ellipse(cx,y2,Math.max(w*0.7,9*z),Math.max(w*0.22,3.5*z),0,-0.35*Math.PI,1.35*Math.PI); c.stroke(); }
+    else { c.beginPath(); c.arc(cx,y2-2*z,4.5*z,0,7); c.fill(); }
+    if(sel){ c.strokeStyle='#fff'; c.lineWidth=1.5*z; c.setLineDash([3*z,3*z]); c.strokeRect(x1-3,y1-3,w+6,y2-y1+6); c.setLineDash([]); }
+    const parts = []; if(S.lblId) parts.push('#'+D.tLabel[r.id]); if(S.lblClass) parts.push((CLASSES[r.cls]||{pt:r.cls}).pt.toLowerCase()); if(S.lblConf) parts.push(r.conf.toFixed(2));
+    if(parts.length){ const s=parts.join(' '), tw=c.measureText(s).width+8*z, th=16*z, tx=cx-tw/2, ty=(S.style==='box'?y1:y2+6*z)+(S.style==='box'?-th-2:0);
+      c.fillStyle=hexA(col,0.92); rrect(c,tx,ty,tw,th,3*z); c.fill(); c.fillStyle=lum(col)>0.55?'#000':'#fff'; c.fillText(s, tx+4*z, ty+th/2+0.5); }
+  }
+  // desenhos do usuário
+  const now = vid.currentTime;
+  for(const d of drawings.concat(draft?[draft]:[])){
+    if(d!==draft && (now < d.t0-0.05 || (d.dur && now > d.t0 + d.dur))) continue;
+    drawShape(c, d, fr, m, z);
+  }
+  c.restore();
+  if(c===ctx){ updLive(dets); gapNote(fr); }
+}
+let lastGap = '';
+function gapNote(fr){ let t = '';
+  if(D && vid.duration){ if(fr < D.firstF - D.step*2) t = `O CSV começa em ${fmt(D.firstF/D.fps)}: antes disso não há detecções.`;
+    else if(fr > D.lastF + D.step*2) t = `O CSV termina em ${fmt(D.lastF/D.fps)}: depois disso não há detecções.`; }
+  if(t !== lastGap){ lastGap = t; showBadge(t); } }
+function rrect(c,x,y,w,h,r){ c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r); c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); }
+function lum(hex){ const n=parseInt(hex.slice(1),16); return (0.299*(n>>16&255)+0.587*(n>>8&255)+0.114*(n&255))/255; }
+function anchor(id, fr){ const r = detsAt(fr).find(o=>o.id===id); return r ? foot(r) : null; }
+
+function drawShape(c, d, fr, m, z){
+  c.strokeStyle=d.color; c.fillStyle=d.color; c.lineWidth=3.2*z; c.lineCap='round'; c.lineJoin='round';
+  const S2 = (x,y) => toScr(x,y,m);
+  if(d.type==='arrow' && d.p.length>1){ const [a,b]=[S2(...d.p[0]),S2(...d.p[1])]; c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.stroke(); arrowHead(c,...a,...b,16*z); }
+  else if(d.type==='free'){ c.beginPath(); d.p.forEach((p,i)=>{ const q=S2(...p); i?c.lineTo(...q):c.moveTo(...q); }); c.stroke(); }
+  else if(d.type==='zone' && d.p.length>1){ const [a,b]=[S2(...d.p[0]),S2(...d.p[1])]; const rx=Math.abs(b[0]-a[0]), ry=Math.max(6,Math.abs(b[1]-a[1]));
+    c.beginPath(); c.ellipse(a[0],a[1],rx,ry,0,0,7); c.fillStyle=hexA(d.color,0.2); c.fill(); c.setLineDash([8*z,6*z]); c.stroke(); c.setLineDash([]); }
+  else if(d.type==='text'){ const [x,y]=S2(...d.p[0]); c.font=`700 ${Math.round(24*z)}px "Barlow Condensed",sans-serif`; c.textBaseline='middle';
+    c.lineWidth=4*z; c.strokeStyle='rgba(0,0,0,.75)'; c.strokeText(d.text,x,y); c.fillText(d.text,x,y); }
+  else if(d.type==='spot'){ const p=anchor(d.a,fr); if(!p) return; const [x,y]=S2(...p);
+    const g=c.createLinearGradient(x,y-120*z,x,y); g.addColorStop(0,hexA(d.color,0)); g.addColorStop(1,hexA(d.color,0.45));
+    c.fillStyle=g; c.beginPath(); c.moveTo(x-10*z,y-120*z); c.lineTo(x+10*z,y-120*z); c.lineTo(x+22*z,y); c.lineTo(x-22*z,y); c.closePath(); c.fill();
+    c.lineWidth=3*z; c.beginPath(); c.ellipse(x,y,26*z,8*z,0,0,7); c.stroke(); c.beginPath(); c.ellipse(x,y,36*z,12*z,0,0,7); c.globalAlpha=0.5; c.stroke(); c.globalAlpha=1; }
+  else if(d.type==='link'){ const a=anchor(d.a,fr), b=d.b!=null?anchor(d.b,fr):d.tmp; if(!a||!b) return; const [p,q]=[S2(...a),S2(...b)];
+    c.beginPath(); c.moveTo(...p); c.lineTo(...q); c.stroke(); for(const s of [p,q]){ c.beginPath(); c.ellipse(s[0],s[1],14*z,5*z,0,0,7); c.stroke(); } }
+  else if(d.type==='run'){ const a=anchor(d.a,fr); if(!a||!d.off) return; const p=S2(...a), q=S2(a[0]+d.off[0], a[1]+d.off[1]);
+    const mx=(p[0]+q[0])/2+(q[1]-p[1])*0.18, my=(p[1]+q[1])/2-(q[0]-p[0])*0.18; c.setLineDash([10*z,7*z]);
+    c.beginPath(); c.moveTo(...p); c.quadraticCurveTo(mx,my,...q); c.stroke(); c.setLineDash([]); arrowHead(c,mx,my,...q,16*z); }
+}
+
+// ---------- painel ao vivo ----------
+let liveKey = '';
+function updLive(dets){
+  const n = k => dets.filter(r=>r.cls===k).length, tA = dets.filter(r=>teamOf(r)===0).length, tB = dets.filter(r=>teamOf(r)===1).length;
+  const v = [[n('player')+n('goalkeeper'),'Jogadores'],[tA,teams[0].name],[tB,teams[1].name],[n('ball')?'sim':'não','Bola']];
+  const key = JSON.stringify(v); if(key===liveKey) return; liveKey = key;
+  $('#live').innerHTML = v.map(([b,s])=>`<div><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+}
+
+// ---------- separação dos times pela cor do uniforme ----------
+async function clusterTeams(){
+  if(!D || !videoFile) return;
+  const probe = document.createElement('video'); probe.muted = true; probe.src = vid.src; probe.preload='auto';
+  const loaded = await Promise.race([new Promise(r => probe.addEventListener('loadeddata', () => r(true), {once:true})), new Promise(r => setTimeout(() => r(false), 15000))]);
+  if(!loaded){ toast('Não foi possível ler o vídeo para separar os times.'); return; }
+  const W = Math.min(1280, probe.videoWidth), H = Math.round(probe.videoHeight*W/probe.videoWidth), k = W/(srcW||probe.videoWidth);
+  const oc = document.createElement('canvas'); oc.width=W; oc.height=H; const oct = oc.getContext('2d', {willReadFrequently:true});
+  if(D.fixedTeams){ renderTeams(); return; }   // o CSV já traz os times
+  const feats = new Map(); const N = Math.min(24, D.af.length); const P = PLAYER(); if(P < 0){ renderTeams(); return; }
+  D.tTeam.fill(-1); teams.cent = null; const prog = $('#prog'); showBadge('Separando os times pela cor do uniforme…');
+  for(let s=0; s<N; s++){
+    const f = D.af[Math.floor(s*(D.af.length-1)/Math.max(1,N-1))];
+    const tt = (f - offset)/D.fps + 0.001; if(!(tt >= 0 && tt <= probe.duration)) continue;
+    probe.currentTime = tt;
+    const ok = await Promise.race([new Promise(r => probe.addEventListener('seeked', () => r(true), {once:true})), new Promise(r => setTimeout(() => r(false), 5000))]);
+    prog.style.transform = `scaleX(${(s+1)/N})`; if(!ok) continue;
+    oct.drawImage(probe, 0, 0, W, H); const fi = bsearch(D.af, f);
+    for(let j=D.fStart[fi]; j<D.fStart[fi+1]; j++){ if(D.K[j]!==P || D.C[j] < 0.3) continue;
+      const fe = torso(oct, row(j), k, W, H); if(!fe) continue; const id = D.ID[j];
+      if(!feats.has(id)) feats.set(id, []); feats.get(id).push(fe);
+    }
+  }
+  setTimeout(()=>prog.style.transform='scaleX(0)', 400); showBadge('');
+  probe.removeAttribute('src'); probe.load();
+  const ids = [...feats.keys()].filter(isPlayerTrack);
+  if(ids.length < 2){ toast('Poucos jogadores para separar os times.'); renderTeams(); return; }
+  const X = ids.map(id => { const a=feats.get(id); return [0,1,2].map(j => a.reduce((s,v)=>s+v[j],0)/a.length); });
+  const w = ids.map(id => feats.get(id).length);
+  // k-means com 3 grupos: os dois maiores são os times; o terceiro recolhe árbitros, goleiros e detecções erradas,
+  // que de outro modo viram "o outro time" e juntam os dois uniformes num grupo só
+  const K = Math.min(3, X.length), km = kmeans(X, w, K);
+  const order = km.sizes.map((v,i)=>[v,i]).sort((a,b)=>b[0]-a[0]).map(x=>x[1]);
+  let c0 = km.cent[order[0]], c1 = km.cent[order[1] ?? order[0]]; const d01 = dist(c0, c1);
+  ids.forEach((id,i) => { const a = dist(X[i],c0), b = dist(X[i],c1); D.tTeam[id] = Math.min(a,b) <= 0.6*d01 ? (a<=b?0:1) : -1; });
+  teams.d01 = d01;
+  teams.cent = [c0, c1];
+  const hex = vivid;
+  teams[0].color = hex(c0); teams[1].color = hex(c1);
+  renderTeams(); render(); toast('Times separados pela cor do uniforme.');
+}
+// realça a cor média do uniforme (que sai acinzentada pela sombra e pela grama) para uma cor legível no vídeo
+function vivid([r,g,b]){ r/=255; g/=255; b/=255; const mx=Math.max(r,g,b), mn=Math.min(r,g,b), l=(mx+mn)/2, d=mx-mn; let h=0;
+  if(d){ h = mx===r ? ((g-b)/d)%6 : mx===g ? (b-r)/d+2 : (r-g)/d+4; h*=60; if(h<0) h+=360; }
+  const sat = d < 0.06 ? 0 : 0.85, L = d < 0.06 ? (l < 0.35 ? 0.25 : 0.92) : 0.58;
+  const C=(1-Math.abs(2*L-1))*sat, X=C*(1-Math.abs((h/60)%2-1)), m0=L-C/2;
+  const [R,G,B] = h<60?[C,X,0]:h<120?[X,C,0]:h<180?[0,C,X]:h<240?[0,X,C]:h<300?[X,0,C]:[C,0,X];
+  return '#'+[R,G,B].map(v=>Math.round((v+m0)*255).toString(16).padStart(2,'0')).join(''); }
+// k-means ponderado, inícios espalhados (o mais pesado, depois sempre o mais distante dos já escolhidos), várias rodadas
+function kmeans(X, w, k){
+  let cent = [X[w.indexOf(Math.max(...w))]];
+  while(cent.length < k){ let bi = 0, bd = -1; X.forEach((x,i) => { const d = Math.min(...cent.map(c => dist(x,c))) * Math.sqrt(w[i]); if(d > bd){ bd = d; bi = i; } }); cent.push(X[bi]); }
+  let lab = [];
+  for(let it=0; it<30; it++){
+    lab = X.map(x => { let b=0; for(let j=1;j<k;j++) if(dist(x,cent[j]) < dist(x,cent[b])) b=j; return b; });
+    cent = cent.map((c,L) => { let sm=[0,0,0], n=0; X.forEach((x,i) => { if(lab[i]===L){ sm=sm.map((v,j)=>v+x[j]*w[i]); n+=w[i]; } }); return n ? sm.map(v=>v/n) : c; });
+  }
+  const sizes = cent.map((_,L) => X.reduce((s,x,i) => s + (lab[i]===L ? w[i] : 0), 0));
+  return {cent, lab, sizes};
+}
+const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+function teamCounts(){ const cnt=[0,0], P=PLAYER(); for(let t=0;t<D.nT;t++) if(D.tCls[t]===P && D.tTeam[t]>=0) cnt[D.tTeam[t]]++; return cnt; }
+function renderTeams(quiet){
+  if(quiet){ const cnt=teamCounts(); $$('#teams .team small').forEach((e,i)=>e.textContent=cnt[i]+' rastreios'); return; }
+  const cnt = teamCounts();
+  $('#teams').innerHTML = teams.map((t,i) => `<div class="team"><input type="color" data-team="${i}" value="${esc(t.color)}" aria-label="Cor"><input type="text" data-tname="${i}" value="${esc(t.name)}" aria-label="Nome"><small class="hint" style="margin:0">${cnt[i]} rastreios</small></div>`).join('');
+  $('#recluster').disabled = false;
+}
+$('#teams').addEventListener('input', e => { const i=e.target.dataset.team, n=e.target.dataset.tname;
+  if(i!=null) teams[i].color=e.target.value; if(n!=null) teams[n].name=e.target.value || (n==0?'Time A':'Time B');
+  $$('#segTeam button')[1].textContent=teams[0].name; $$('#segTeam button')[2].textContent=teams[1].name; liveKey=''; render(); });
+$('#recluster').onclick = () => clusterTeams();
+
+// rastreios que não apareceram na amostragem inicial: classifica pela cor no quadro exibido
+const lc = document.createElement('canvas'), lctx = lc.getContext('2d', {willReadFrequently:true}); let lastAssign = -1;
+function assignLive(){
+  if(!D || !teams.cent || !vid.videoWidth) return; const fr = curFrame(); if(Math.abs(fr-lastAssign) < 8) return;
+  const todo = detsAt(fr).filter(r => r.cls==='player' && r.conf>=0.3 && isPlayerTrack(r.id) && D.tTeam[r.id]<0); if(!todo.length) return; lastAssign = fr;
+  const W = Math.min(1280, vid.videoWidth), H = Math.round(vid.videoHeight*W/vid.videoWidth), k = W/(srcW||vid.videoWidth);
+  if(lc.width!==W){ lc.width=W; lc.height=H; } lctx.drawImage(vid,0,0,W,H);
+  for(const r of todo){ const f = torso(lctx, r, k, W, H); if(!f) continue;
+    const a = dist(f, teams.cent[0]), b = dist(f, teams.cent[1]); if(Math.min(a,b) <= 0.6*teams.d01) D.tTeam[r.id] = a<=b ? 0 : 1; }
+  renderTeams(true);
+}
+function torso(cx2, r, k, W, H){
+  const bw=(r.x2-r.x1)*k, bh=(r.y2-r.y1)*k; if(!(bh>=8) || !(bw>=2)) return null;
+  const x=Math.round(r.x1*k+bw*0.25), y=Math.round(r.y1*k+bh*0.18), w=Math.round(bw*0.5), h=Math.round(bh*0.32);
+  if(!(x>=0 && y>=0 && w>=1 && h>=1 && x+w<=W && y+h<=H)) return null;
+  const px = cx2.getImageData(x, y, w, h).data; let R=0,G=0,B=0,n=0;
+  for(let i=0;i<px.length;i+=4){ const a=px[i], g=px[i+1], b=px[i+2]; if(g>a*1.08 && g>b*1.15) continue; R+=a; G+=g; B+=b; n++; }
+  return n<4 ? null : [R/n, G/n, B/n];
+}
+
+// ---------- carregamento ----------
+async function loadFiles(files){
+  for(const f of files){
+    if(f.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name)){
+      videoFile = f; if(vid.src) URL.revokeObjectURL(vid.src); vid.src = URL.createObjectURL(f); $('#fVideo small').textContent=f.name; $('#fVideo').classList.add('ok');
+    } else if(/\.csv$/i.test(f.name) || f.type.includes('csv')){
+      $('#fCsv small').textContent='lendo…'; D = null; render();
+      try{ D = buildFromWorker(await readCSV(f)); csvName = f.name; $('#fCsv small').textContent=f.name; $('#fCsv').classList.add('ok');
+        toast(`${D.af.length.toLocaleString('pt-BR')} quadros analisados · ${D.nT.toLocaleString('pt-BR')} rastreios`); }
+      catch(e){ $('#fCsv small').textContent='erro'; $('#fCsv').classList.remove('ok'); showBadge('CSV inválido: '+e.message, true); }
+    }
+  }
+  ready();
+}
+function ready(){
+  $('#empty').hidden = !!(videoFile && D) ;
+  if(!$('#empty').hidden){ const p=$('#empty p'); p.innerHTML = videoFile ? 'Falta o <b>CSV de detecções</b>.' : (D ? 'Falta o <b>vídeo</b>.' : p.innerHTML); }
+  if(D && vid.videoWidth) setup();
+}
+function setup(){
+  srcW = guessSrcW(); $('#srcW').dataset.auto = srcW;
+  $("#srcW").value = srcW; showInfo(); resize(); drawStrip(); tick(); clusterTeams();
+}
+let csvName = '';
+// largura do vídeo em que o CSV foi gerado: a menor resolução comum (na proporção do vídeo carregado) que comporta
+// quase todas as coordenadas, com 10% de folga para caixas que o modelo prevê um pouco além da borda
+function guessSrcW(){
+  const vw = vid.videoWidth, ar = vid.videoHeight / vw;
+  const cands = [...new Set([vw, 640, 854, 960, 1024, 1280, 1440, 1920, 2560, 3840, 4096, 5120, 7680])].sort((a, b) => a - b);
+  return cands.find(W => D.qx <= W*1.1 && D.qy <= W*ar*1.1) || Math.ceil(D.qx);
+}
+function showInfo(){
+  const nf = v => Number(v).toLocaleString('pt-BR'), info = [];
+  if(vid.videoWidth) info.push(['Vídeo', `${vid.videoWidth}×${vid.videoHeight} · ${fmt(vid.duration||0).slice(0,-2)}`]);
+  if(D){ info.push(['CSV', `${nf(D.n)} detecções em ${nf(D.af.length)} quadros`], ['Trecho', `${fmt(D.firstF/D.fps)} a ${fmt(D.lastF/D.fps)} · ${D.fps.toFixed(D.fps%1?2:0)} fps${D.step>1?` · 1 a cada ${D.step} quadros`:''}`],
+    ['Classes', D.names.join(', ')], ['Rastreios', nf(D.nT)]); if(srcW) info.push(['Origem', `${srcW} px de largura${vid.videoWidth && srcW!==vid.videoWidth ? ` (escala ajustada para ${vid.videoWidth} px)` : ''}`]); }
+  $('#info').innerHTML = info.map(([k,v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const w = [];
+  if(D && D.skipped) w.push(`${nf(D.skipped)} linha(s) do CSV estavam incompletas ou inválidas e foram ignoradas. Isso é normal se o detect_soccer.py foi interrompido antes do fim.`);
+  if(D && vid.duration && D.lastF/D.fps > vid.duration + 2) w.push(`O CSV vai até ${fmt(D.lastF/D.fps)}, mas o vídeo tem ${fmt(vid.duration)}. Confira se são o vídeo e o CSV do mesmo jogo.`);
+  if(D && vid.duration && D.lastF/D.fps < vid.duration - 5) w.push(`O CSV cobre o vídeo só até ${fmt(D.lastF/D.fps)}; depois disso não há detecções.`);
+  if(D && vid.videoWidth && srcW===Math.ceil(D.qx)) w.push('As coordenadas do CSV não batem com nenhuma resolução comum. Ajuste a largura em "Alinhamento com o vídeo".');
+  $('#warns').innerHTML = w.map(t => `<p class="warn">${esc(t)}</p>`).join('');
+}
+vid.addEventListener('loadedmetadata', () => { $('#seek').max = Math.round(vid.duration*1000); showInfo(); ready(); });
+vid.addEventListener('waiting', () => { if(!lastGap) showBadge('Carregando vídeo…'); });
+vid.addEventListener('playing', () => { if(!lastGap) showBadge(''); });
+vid.addEventListener('error', () => { const c = vid.error && vid.error.code;
+  showBadge(c===4 ? 'Este navegador não consegue reproduzir o formato deste vídeo. Converta para MP4 (H.264) ou use o Chrome/Edge.' : 'Erro ao ler o vídeo'+(c?` (código ${c})`:'')+'.', true); });
+function showBadge(t, err){ const b=$('#badge'); b.textContent=t; b.hidden=!t; b.classList.toggle('err', !!err); }
+for(const id of ['#fVideo','#fCsv']) $(id+' input').addEventListener('change', e => loadFiles(e.target.files));
+stage.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('over'); });
+stage.addEventListener('dragleave', () => stage.classList.remove('over'));
+stage.addEventListener('drop', e => { e.preventDefault(); stage.classList.remove('over'); loadFiles(e.dataTransfer.files); });
+
+// faixa da linha do tempo: onde há bola detectada
+function drawStrip(){ const c=$('#strip'), w=c.clientWidth, x=c.getContext('2d'); c.width=w; c.height=6; x.clearRect(0,0,w,6);
+  if(!D || !vid.duration) return; x.fillStyle=hexA(CLASSES.ball.c,0.8);
+  const bk = D.names.indexOf('ball'); if(bk<0) return; const px = new Uint8Array(w+1);
+  for(let fi=0; fi<D.af.length; fi++){ for(let j=D.fStart[fi]; j<D.fStart[fi+1]; j++) if(D.K[j]===bk && D.C[j]>=S.conf){ px[Math.min(w, Math.max(0, Math.floor((D.af[fi]-offset)/D.fps/vid.duration*w)))] = 1; break; } }
+  for(let i=0;i<=w;i++) if(px[i]) x.fillRect(i, 0, 1, 6); }
+
+// ---------- transporte ----------
+const fmt = t => `${Math.floor(t/60)}:${(t%60).toFixed(1).padStart(4,'0')}`;
+let lastErr = '';
+function tick(){ $('#time').innerHTML = `${fmt(vid.currentTime)} <small>/ ${fmt(vid.duration||0).slice(0,-2)} · q ${curFrame()}</small>`;
+  if(document.activeElement!==$('#seek')) $('#seek').value = Math.round(vid.currentTime*1000);
+  try{ render(); }
+  catch(e){ console.error(e); const m = String(e && e.message || e); if(m!==lastErr){ lastErr = m; showBadge('Erro ao desenhar as camadas: '+m, true); } } }
+let looping = false;
+const loop = () => { if(vid.paused || vid.ended){ looping = false; return; } looping = true;
+  try{ assignLive(); }catch(e){ console.error(e); } tick(); requestAnimationFrame(loop); };
+vid.addEventListener('play', () => { $('#play').innerHTML='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>'; $('#play').ariaLabel='Pausar'; if(!looping) loop(); });
+vid.addEventListener('pause', () => { assignLive(); $('#play').innerHTML='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>'; $('#play').ariaLabel='Tocar'; tick(); });
+vid.addEventListener('seeked', () => { assignLive(); tick(); });
+const togglePlay = () => { if(!vid.src) return; vid.paused ? vid.play().catch(()=>{}) : vid.pause(); };
+const stepF = n => { if(!vid.src) return; vid.pause(); const fps = D?D.fps:30; vid.currentTime = Math.max(0, Math.min(vid.duration, (Math.round(vid.currentTime*fps)+n)/fps + 0.0005)); };
+$('#play').onclick = togglePlay; $('#back').onclick = () => stepF(-1); $('#fwd').onclick = () => stepF(1);
+$('#seek').addEventListener('input', e => { vid.currentTime = e.target.value/1000; });
+$('#rate').onchange = e => vid.playbackRate = +e.target.value;
+addEventListener('keydown', e => {
+  if(e.target.matches('input[type=text],input[type=number],select')) return;
+  const fps = D?D.fps:30;
+  if(e.code==='Space'){ e.preventDefault(); togglePlay(); }
+  else if(e.key==='ArrowRight'){ e.preventDefault(); stepF(e.shiftKey?Math.round(fps):1); }
+  else if(e.key==='ArrowLeft'){ e.preventDefault(); stepF(e.shiftKey?-Math.round(fps):-1); }
+  else if(e.key==='Escape'){ setTool('none'); draft=null; render(); }
+  else if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='z'){ e.preventDefault(); drawings.pop(); render(); }
+});
+
+// ---------- controles do painel ----------
+$$('.tabs button').forEach(b => b.onclick = () => { $$('.tabs button').forEach(x=>x.ariaSelected=String(x===b)); $$('.pane').forEach(p=>p.hidden = p.id!==b.dataset.tab); });
+$('#classList').insertAdjacentHTML('beforeend', ['player','goalkeeper','referee','ball'].map(k => `<label class="tog"><input type="checkbox" data-cls="${k}" ${S.show[k]!==false?'checked':''}><span class="sw" style="background:${CLASSES[k].c}"></span>${CLASSES[k].pt}</label>`).join(''));
+$('#classList').addEventListener('change', e => { S.show[e.target.dataset.cls] = e.target.checked; save(); render(); });
+$$('input[data-k]').forEach(i => { i.checked = !!S[i.dataset.k]; i.onchange = () => { S[i.dataset.k] = i.checked; save(); render(); }; });
+const seg = (sel, key) => { $$(sel+' button').forEach(b => { b.ariaPressed = String(b.dataset.v===String(S[key]));
+  b.onclick = () => { S[key]=b.dataset.v; $$(sel+' button').forEach(x=>x.ariaPressed=String(x===b)); save(); render(); }; }); };
+seg('#segStyle','style'); seg('#segTeam','teamSel');
+$('#colorBy').value = S.colorBy; $('#colorBy').onchange = e => { S.colorBy=e.target.value; save(); render(); };
+const rng = (id, key, out, f) => { const i=$(id); i.value=S[key]; const u=()=>{ S[key]=+i.value; $(out).textContent=f(S[key]); }; u(); i.oninput=()=>{ u(); save(); render(); if(key==='conf') drawStrip(); }; };
+rng('#conf','conf','#confV', v => '≥ '+v.toFixed(2)); rng('#trailLen','trailLen','#trailV', v => v.toFixed(1).replace('.',',')+' s');
+$('#srcW').onchange = e => { srcW = +e.target.value > 0 ? +e.target.value : vid.videoWidth; e.target.value = srcW; resize(); showInfo(); if(D && vid.videoWidth) clusterTeams(); };
+$('#offset').onchange = e => { offset = Math.round(+e.target.value||0); drawStrip(); render(); };
+
+// ---------- ferramentas de desenho ----------
+const HINTS = {none:'Clique num jogador para ver os dados dele.', spot:'Clique num jogador: um holofote o acompanha.', link:'Clique em dois jogadores para ligá-los (a linha acompanha os dois).',
+  run:'Arraste a partir de um jogador para indicar o movimento; a seta acompanha o jogador.', arrow:'Arraste para desenhar uma seta.', zone:'Arraste do centro para fora para marcar uma zona.',
+  free:'Desenhe à mão livre.', text:'Clique onde o texto deve aparecer.'};
+function setTool(t){ tool=t; $$('#tools button').forEach(b=>b.ariaPressed=String(b.dataset.t===t)); $('#toolHint').textContent=HINTS[t]; $('#textRow').hidden = t!=='text'; cv.classList.toggle('drawing', t!=='none'); }
+$$('#tools button').forEach(b => b.onclick = () => setTool(b.dataset.t));
+function hit(sx, sy){ const [x,y]=toSrc(sx,sy); let best=null, bd=1e9;
+  for(const r of detsAt(curFrame()).filter(visible)){ if(!PEOPLE.has(r.cls)) continue; const pad=Math.max(20,(r.x2-r.x1)*0.3);
+    if(x>=r.x1-pad && x<=r.x2+pad && y>=r.y1-pad && y<=r.y2+pad){ const d=Math.hypot(x-(r.x1+r.x2)/2, y-(r.y1+r.y2)/2); if(d<bd){bd=d; best=r;} } } return best; }
+const pos = e => { const b=cv.getBoundingClientRect(); return [e.clientX-b.left, e.clientY-b.top]; };
+const newD = (type, extra) => ({type, color:$('#dColor').value, t0:vid.currentTime, dur:+$('#dDur').value, ...extra});
+cv.addEventListener('pointerdown', e => {
+  if(!D) return; const [sx,sy]=pos(e), p=toSrc(sx,sy), h=hit(sx,sy);
+  if(tool==='none'){ selected = h ? (selected===h.id?null:h.id) : null;
+    if(h){ const tm=teamOf(h); toast(`#${D.tLabel[h.id]} · ${(CLASSES[h.cls]||{pt:h.cls}).pt}${tm!=null?' · '+teams[tm].name:''} · confiança ${h.conf.toFixed(2)} · ${D.tCount[h.id]} detecções`); } render(); return; }
+  if(tool==='spot'){ if(!h) return toast('Clique sobre um jogador.'); drawings.push(newD('spot',{a:h.id})); }
+  else if(tool==='link'){ if(!h) return toast('Clique sobre um jogador.');
+    if(draft && draft.type==='link'){ if(h.id!==draft.a){ draft.b=h.id; delete draft.tmp; drawings.push(draft); } draft=null; } else draft = newD('link',{a:h.id, tmp:foot(h)}); }
+  else if(tool==='run'){ if(!h) return toast('Comece o arraste sobre um jogador.'); draft = newD('run',{a:h.id, base:foot(h), off:[0,0]}); }
+  else if(tool==='text'){ const t=$('#dText').value.trim(); if(t) drawings.push(newD('text',{p:[p], text:t})); }
+  else draft = newD(tool, {p:[p, p]});
+  if(draft && tool!=='link') cv.setPointerCapture(e.pointerId); render();
+});
+cv.addEventListener('pointermove', e => { if(!draft) return; const p=toSrc(...pos(e));
+  if(draft.type==='free') draft.p.push(p); else if(draft.type==='run') draft.off=[p[0]-draft.base[0], p[1]-draft.base[1]]; else if(draft.type==='link') draft.tmp=p; else draft.p[1]=p; render(); });
+cv.addEventListener('pointerup', () => { if(!draft || draft.type==='link') return;
+  const ok = draft.type==='free' ? draft.p.length>2 : draft.type==='run' ? Math.hypot(...draft.off)>15 : Math.hypot(draft.p[1][0]-draft.p[0][0], draft.p[1][1]-draft.p[0][1])>8;
+  if(ok) drawings.push(draft); draft=null; render(); });
+$('#undo').onclick = () => { drawings.pop(); render(); };
+$('#clear').onclick = () => { drawings=[]; draft=null; selected=null; render(); };
+// vídeo + camadas num canvas (usado pelo PNG e pela gravação)
+function compose(x, W, H){ const o = compose.o || (compose.o = document.createElement('canvas')); if(o.width!==W){ o.width=W; o.height=H; }
+  render(o.getContext('2d'), {s:W/(srcW||vid.videoWidth), ox:0, oy:0, w:W, h:H, dpr:1}); x.drawImage(vid,0,0,W,H); x.drawImage(o,0,0); }
+async function saveFile(name, blob){
+  const dl = window.claude && claude.use ? await claude.use('downloads') : null;
+  if(dl){ try{ await dl.save({filename:name, data:blob}); toast('Arquivo salvo.'); }
+    catch(e){ if(e && e.code!=='declined') toast(e.code==='host_unavailable' ? 'Este app não salva arquivos; abra no navegador.' : 'Não foi possível salvar aqui.'); } return; }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href), 4000); toast('Arquivo salvo.');
+}
+$('#snap').onclick = () => { if(!vid.videoWidth) return;
+  const W=Math.min(1920, vid.videoWidth), H=Math.round(vid.videoHeight*W/vid.videoWidth), c=document.createElement('canvas'); c.width=W; c.height=H;
+  compose(c.getContext('2d'), W, H); render(); c.toBlob(b => saveFile(`quadro_${curFrame()}.png`, b), 'image/png'); };
+let rec = null;
+function stopRec(){ if(rec && rec.mr.state!=='inactive') rec.mr.stop(); }
+$('#rec').onclick = () => {
+  if(rec){ vid.pause(); stopRec(); return; }
+  if(!vid.videoWidth || !window.MediaRecorder) return toast('Gravação não suportada neste navegador.');
+  const W=Math.min(1280, vid.videoWidth), H=Math.round(vid.videoHeight*W/vid.videoWidth), c=document.createElement('canvas'); c.width=W; c.height=H; const x=c.getContext('2d');
+  const type = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  const mr = new MediaRecorder(c.captureStream(30), {mimeType:type, videoBitsPerSecond:8e6}), chunks=[], t0=vid.currentTime;
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  mr.onstop = () => { const r=rec; rec=null; clearInterval(r.iv); $('#rec').textContent='Gravar clipe'; $('#rec').style.color='';
+    const blob=new Blob(chunks,{type:'video/webm'}); if(blob.size) saveFile(`clipe_${fmt(t0).replace(/[:.]/g,'-')}.webm`, blob); };
+  rec = {mr, iv:setInterval(() => compose(x, W, H), 1000/30)}; compose(x, W, H); mr.start(250);
+  $('#rec').textContent='Parar gravação'; $('#rec').style.color='var(--accent)'; vid.play().catch(()=>{});
+};
+vid.addEventListener('ended', stopRec);
+setTool('none');
+}
+</script>
+</body>
+</html>

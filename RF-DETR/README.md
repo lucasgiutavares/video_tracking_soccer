@@ -170,7 +170,9 @@ Saídas com `--pitch`:
 - Painel **POSICIONAMENTO** no canto inferior direito do vídeo: vista de cima do campo com a
   posição dos atletas. Jogadores são círculos na cor da equipe, goleiros são quadrados, árbitros
   são círculos pretos e a bola é amarela. O jogador com a bola tem contorno vermelho. Uma legenda
-  fica abaixo do campo. Quando o campo não é identificado no quadro, o painel avisa.
+  fica abaixo do campo. Quando o campo não é identificado no quadro, o painel avisa. Posições
+  corrigidas pelo filtro de velocidade (interpoladas) têm um halo branco, indicado como
+  "Corrigido" à direita do título; posições removidas não aparecem.
 
 | opção | efeito |
 |---|---|
@@ -374,7 +376,87 @@ python avaliar_homografia.py teste_corte23.mp4 saida/teste_corte23_pitch.csv \
 
 Mostra cobertura, origem e rejeições, a instabilidade (quanto o ponto do campo sob um pixel anda
 entre quadros, já descontado o movimento da câmera) e a fração de posições de atletas corrigidas
-pelo filtro de velocidade.
+pelo filtro de velocidade. A instabilidade sai no total e separada pela origem da homografia. Ela é
+medida numa grade de pixels da metade de baixo da imagem. Só valem os pontos que continuam no quadro
+e caem no gramado nas duas homografias. Os quadros `flow` ficam fora do total: neles a homografia é a
+anterior propagada pelo próprio fluxo, então a instabilidade dá ~0 por construção.
+
+## Indicadores coletivos (`team_metrics.py`)
+
+Com `--pitch` e as equipes ativas, o script calcula indicadores por equipe a cada quadro analisado,
+usando as posições já corrigidas pelo filtro de velocidade. Desative com `--no-team-metrics`.
+
+**Sentido de ataque:** várias medidas são contadas a partir do próprio gol (`x_att`). O script
+descobre o lado de cada equipe pela posição média dos jogadores e dos goleiros (média móvel de
+60 s, então ele se ajusta à troca de lado no intervalo). Para fixar o lado, use `--team-a-attacks right|left`.
+
+Saídas:
+
+| arquivo | conteúdo |
+|---|---|
+| `<nome>_team_metrics.csv` | uma linha por quadro analisado, com as colunas abaixo prefixadas por `A_`/`B_` |
+| `<nome>_team_events.csv` | eventos: `frame, timestamp, event, team, x, y, x_end, y_end, value, details` |
+| `<nome>_team_summary.json` | médias e totais do trecho por equipe |
+
+Colunas por equipe no `_team_metrics.csv`:
+
+| coluna | significado |
+|---|---|
+| `n` | atletas visíveis (jogadores + goleiro) |
+| `centroid_x/y` | centroide dos jogadores de linha (m, coordenadas do campo) |
+| `length`, `width` | comprimento (no sentido do jogo) e largura do bloco |
+| `hull_area`, `stretch` | área do convex hull (m²) e distância média ao centroide |
+| `def_line`, `last_defender` | altura da linha defensiva (média) e do último defensor, a partir do próprio gol |
+| `def_line_std` | desvio-padrão da linha defensiva (alinhamento) |
+| `line_gap_dm`, `line_gap_ma` | distância defesa–meio e meio–ataque |
+| `formation` | formação dinâmica (3 linhas cortadas nas 2 maiores folgas; precisa de 6 jogadores de linha) |
+| `offside_line_x`, `opp_offside` | linha de impedimento que a equipe impõe (x no campo) e adversários além dela |
+| `voronoi_pct`, `pitch_control_pct` | % da área visível controlada (Voronoi e pitch control de Spearman simplificado) |
+| `free_space`, `free_players` | distância média ao adversário mais próximo e atletas com mais de 5 m livres |
+| `press_n`, `press_dist`, `press_closing` | pressão sobre o portador adversário: marcadores no raio, menor distância e velocidade de aproximação (m/s) |
+| `local_n` | atletas a até `--local-radius` m da bola |
+| `sync` | sincronização interna: correlação média entre a velocidade de cada jogador e a do centroide (janela de 10 s) |
+
+Também saem colunas gerais: `attack_A`, `view_area` (m² do campo que a câmera mostra), `ball_x/y`, `possession_team`,
+`holder_team` e `sync_AB_x/y` (correlação entre as velocidades dos centroides das duas equipes).
+
+Eventos (`_team_events.csv`):
+
+- `passe`: troca de portador dentro da equipe. Registra o comprimento, se foi progressivo (avanço de 10 m ou mais), quantas linhas
+  e quantos adversários o passe superou, e se o receptor estava em impedimento (também gera `impedimento_no_passe`).
+- `perda` / `recuperacao`: troca de portador entre equipes, com o terço do campo.
+- `reacao_pos_perda`: nos 5 s após a perda, o tempo até um atleta chegar a 3 m do portador, a variação da área do
+  bloco e se a bola foi recuperada.
+- `contra_ataque`: depois da recuperação, a bola avança 20 m em até 10 s sem perder a posse.
+- `linha_desalinhada`: desvio da linha defensiva acima de 3 m por 1 s, com a equipe sem a bola.
+- `superioridade_numerica`: a equipe com a bola tem mais atletas perto dela (por 1 s).
+
+O resumo JSON traz médias das colunas e totais. Passes, % de acerto (passes ÷ passes + perdas), passes progressivos,
+perdas e recuperações por terço, PPDA, contra-ataques, reação após a perda e a posse em 18 zonas (6 faixas a partir do
+próprio gol × 3 corredores).
+
+**Vídeo:** um painel **INDICADORES COLETIVOS** fica acima do minimapa (desative com `--no-metrics-panel`). O minimapa
+passa a mostrar o contorno do bloco e o centroide (X) de cada equipe, e a linha de impedimento tracejada da equipe que defende.
+
+| opção | efeito |
+|---|---|
+| `--no-team-metrics` | não calcula os indicadores coletivos |
+| `--no-metrics-panel` | não desenha o painel no vídeo |
+| `--team-a-attacks auto` | sentido de ataque da equipe A: `auto`, `right` (x crescente) ou `left` |
+| `--metrics-grid 1.0` | lado da célula (m) da grade de Voronoi e pitch control |
+| `--pressure-radius 5` | raio (m) em volta do portador para contar marcadores |
+| `--local-radius 15` | raio (m) em volta da bola para a superioridade numérica |
+
+Os demais limiares, como o avanço de um passe progressivo e as janelas de tempo, ficam em `MetricsConfig` no `team_metrics.py`.
+
+Limitações:
+
+- **Só entra quem a câmera mostra.** Comprimento, área, formação e linha de impedimento descrevem a parte visível
+  de cada equipe. Voronoi e pitch control são calculados só na área visível (`view_area`).
+- **Linha de impedimento sem o goleiro.** Quando o goleiro não aparece, o script supõe que ele está na linha do gol.
+- **Passes e perdas vêm da troca do jogador mais próximo da bola.** Falhas na detecção da bola geram passes falsos
+  ou perdidos. O PPDA só conta recuperações como ação defensiva, porque desarmes e faltas não são detectados.
+- **Trocas de `track_id` afetam passes e sincronização.** Toques seguidos a menos de 2 m são tratados como o mesmo jogador.
 
 ## Opções principais
 
