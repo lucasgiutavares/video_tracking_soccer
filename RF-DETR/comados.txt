@@ -97,7 +97,7 @@ scp -i id_ed root@62.238.86.60:/root/video_tracking_soccer/RF-DETR/saida/teste_c
 ffmpeg -c:v libdav1d -i psg_barca_tac.mp4 -c:v libx264 -preset veryfast -crf 18 -an psg_barca_tactical.mp4
 
 ~/yt-dlp --js-runtimes deno --remote-components ejs:npm --cookies cookies.txt -f "bv*+ba/b" --merge-output-format mp4 -o "%(title)s.%(ext)s" "https://www.youtube.com/watch?v=2IL4l3Mbe84"
-~/yt-dlp --js-runtimes deno --remote-components ejs:npm --cookies ~/video_tracking_soccer/cookies.txt -f "bv*+ba/b" --merge-output-format mp4 -o "%(title)s.%(ext)s" "https://www.youtube.com/watch?v=LoGswckZCJE"
+~/yt-dlp --js-runtimes deno --remote-components ejs:npm --cookies ~/video_tracking_soccer/cookies.txt --merge-output-format mp4 -o "%(title)s.%(ext)s" "https://www.youtube.com/watch?v=LoGswckZCJE"
 
 https://www.youtube.com/watch?v=4gUnl3hRCtg
 
