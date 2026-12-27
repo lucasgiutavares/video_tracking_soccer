@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
-Filtro de candidatos a falta em video de transmissao continuo (sem cortes,
+Filtro 1 (normalmente rodado pelo pipeline.py). Filtro de candidatos a falta em video de transmissao continuo (sem cortes,
 replays ou closes). Prioriza RECALL: gera muitos candidatos de proposito.
 
 Etapas (a primeira e a unica que precisa de GPU; o resultado fica em cache):
   detectar    video -> deteccoes.npz   (YOLO + movimento de camera + apitos)
-  candidatos  deteccoes.npz -> candidatos.csv   (regras; segundos para recalibrar)
+  candidatos  deteccoes.npz -> candidatos.csv   (regras; segundos para recalibrar). Ultima
+              etapa: junta em um lance os candidatos com score >= --juntar-score-min que estao a
+              ate --juntar s um do outro, ate nenhum lance ficar a essa distancia de outro
   exportar    candidatos.csv -> clipes .mp4     (recorte e quadro inteiro)
   avaliar     candidatos.csv x faltas.csv -> recall por limiar de score
   tudo        detectar + candidatos + exportar
 
 Exemplo:
-  python detector_contatos.py tudo jogo.mp4 --saida saida_jogo
-  python detector_contatos.py avaliar saida_jogo --faltas faltas.csv
+  python filtros/f1_detector_contatos.py tudo jogo.mp4 --saida saida_jogo
+  python filtros/f1_detector_contatos.py avaliar saida_jogo --faltas faltas.csv
 """
 import argparse
 import csv
@@ -604,7 +606,45 @@ def mmss(t):
 
 
 CAMPOS = ["id", "tempo_s", "tempo", "score", "canal", "sinais", "x1", "y1", "x2", "y2",
-          "altura_ref", "trilhas"]
+          "altura_ref", "trilhas", "inicio_s", "fim_s", "candidatos", "instantes"]
+
+
+def juntar_lances(cands, dist, score_min):
+    """Ultima etapa do filtro 1: os candidatos com score >= `score_min` que estao a ate `dist` s
+    um do outro viram um lance so; repete ate nenhum lance ficar a `dist` s de outro (distancia
+    entre lances = do fim de um ao inicio do outro). O instante, a caixa e as trilhas do lance sao
+    as do candidato de contato de maior score; o score e o maior do grupo e cada sinal fica com a
+    maior forca entre os candidatos."""
+    lances = [dict(c, t0=c["t"], t1=c["t"], membros=[c]) for c in cands if c["score"] >= score_min]
+    mudou = True
+    while mudou:
+        mudou = False
+        lances.sort(key=lambda l: l["t0"])
+        out = []
+        for l in lances:
+            if out and l["t0"] - out[-1]["t1"] <= dist:
+                u = out[-1]
+                u["t1"] = max(u["t1"], l["t1"])
+                u["membros"] += l["membros"]
+                mudou = True
+            else:
+                out.append(l)
+        lances = out
+    res = []
+    for l in lances:
+        m = l["membros"]
+        contato = [c for c in m if c["canal"] == "interacao"]
+        ref = max(contato or m, key=lambda c: c["score"])
+        forcas = {}
+        for c in m:
+            for tipo, x in c["forcas"].items():
+                forcas[tipo] = max(forcas.get(tipo, 0), x)
+        # instantes dos candidatos de contato do lance: o filtro seguinte avalia cada trecho, e o
+        # lance passa se qualquer trecho passar (juntar nunca faz um lance sumir)
+        inst = sorted(c["t"] for c in (contato or m))
+        res.append(dict(ref, score=max(c["score"] for c in m), forcas=forcas,
+                        t0=l["t0"], t1=l["t1"], n=len(m), inst=inst))
+    return res
 
 
 def carregar(saida):
@@ -625,18 +665,24 @@ def etapa_candidatos(a):
     tr = trilhas_prontas(dets, cam, meta, a)
     sinais = gerar_sinais(tr, meta, a)
     cands = agrupar(sinais, tr, dets, Camera(cam), apitos, meta, a)
+    print(f"{len(cands)} candidatos")
+    for lim in (0.0, 0.2, 0.4, 0.6):
+        print(f"  score >= {lim:.1f}: {sum(c['score'] >= lim for c in cands):5d}")
+    # ultima etapa: lances proximos viram um so
+    lances = juntar_lances(cands, a.juntar, a.juntar_score_min)
     with open(Path(a.saida) / "candidatos.csv", "w", newline="", encoding="utf-8") as fp:
         w = csv.writer(fp)
         w.writerow(CAMPOS)
-        for k, c in enumerate(cands, 1):
+        for k, c in enumerate(lances, 1):
             sin = " ".join(f"{t}={x:.2f}" for t, x in sorted(c["forcas"].items()))
             w.writerow([k, f"{c['t']:.2f}", mmss(c["t"]), f"{c['score']:.3f}", c["canal"], sin,
                         *[f"{x:.0f}" for x in c["caixa"]], f"{c['h']:.1f}",
-                        " ".join(map(str, c["ids"]))])
-    print(f"{len(cands)} candidatos em {Path(a.saida) / 'candidatos.csv'}")
-    for lim in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6):
-        m = sum(c["score"] >= lim for c in cands)
-        print(f"  score >= {lim:.1f}: {m:5d} candidatos  ({m * 10 / 60:.0f} min de clipes de 10 s)")
+                        " ".join(map(str, c["ids"])), f"{c['t0']:.2f}", f"{c['t1']:.2f}", c["n"],
+                        " ".join(f"{t:.2f}" for t in c["inst"])])
+    dur = np.array([c["t1"] - c["t0"] for c in lances]) if lances else np.zeros(1)
+    print(f"Juntando candidatos com score >= {a.juntar_score_min:g} a ate {a.juntar:g} s: "
+          f"{len(lances)} lances (duracao mediana {np.median(dur):.0f} s, maxima {dur.max():.0f} s)")
+    print(f"  {Path(a.saida) / 'candidatos.csv'}")
 
 
 def ler_candidatos(saida):
@@ -701,7 +747,10 @@ def etapa_exportar(a):
             c[x] = float(c[x])
         t = c["tempo_s"]
         c["f"] = min(n - 1, max(0, int(round((t - ini) * fa))))
-        t0, t1 = max(ini, t - a.margem), min(fim_video, t + a.margem)
+        # o clipe cobre o lance inteiro (do 1o ao ultimo candidato juntado) mais a margem
+        li = float(c.get("inicio_s") or t)
+        lf = float(c.get("fim_s") or t)
+        t0, t1 = max(ini, li - a.margem), min(fim_video, lf + a.margem)
         dur = t1 - t0
         nome = f"{int(c['id']):04d}_{mmss(t).replace(':', 'm').replace('.', 's')}"
         recortar = c["canal"] == "interacao"  # apito isolado nao tem local conhecido
@@ -826,6 +875,11 @@ def montar_args():
 
     def grupo_regras(s):
         s.add_argument("--dist-max", type=float, default=2.0, help="metros aproximados")
+        s.add_argument("--juntar", type=float, default=5.0,
+                       help="s: candidatos a ate essa distancia viram um lance so (padrao 5)")
+        s.add_argument("--juntar-score-min", type=float, default=0.6,
+                       help="so candidatos com esse score entram nos lances (padrao 0.6; com 0 "
+                            "os candidatos fracos, espalhados pelo jogo todo, viram poucos lances enormes)")
         s.add_argument("--k-profundidade", type=float, default=2.0,
                        help="maior para cameras mais baixas (2 a 4)")
 
