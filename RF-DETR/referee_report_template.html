@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relatório de desempenho físico – Árbitro</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f4f4f2;
+  --surface-1: #ffffff;
+  --grid: #e6e6e6;
+  --rule: #d0d0d0;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --series-total: #257de0;       /* distância total */
+  --series-total-wash: rgba(37,125,224,.14);
+  --series-hi: #f47230;          /* distância ≥ 20 km/h */
+  --series-hi-wash: rgba(244,114,48,.16);
+  --run: #191919;                /* corrida 20–25 */
+  --sprint: #ec4647;             /* sprint ≥ 25 */
+  --acc: #257de0;
+  --dec: #6a4ce2;
+  --pitch: #79c46f;
+  --pitch-line: rgba(255,255,255,.95);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --grid: #2c2c2c; --rule: #3a3a3a;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --series-total: #338ced; --series-total-wash: rgba(51,140,237,.18);
+    --series-hi: #e76624; --series-hi-wash: rgba(231,102,36,.2);
+    --run: #efefef; --sprint: #eb6263; --acc: #338ced; --dec: #9887ef;
+    --pitch: #4f8f4a;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-0: #111111; --surface-1: #191919; --grid: #2c2c2c; --rule: #3a3a3a;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --series-total: #338ced; --series-total-wash: rgba(51,140,237,.18);
+  --series-hi: #e76624; --series-hi-wash: rgba(231,102,36,.2);
+  --run: #efefef; --sprint: #eb6263; --acc: #338ced; --dec: #9887ef;
+  --pitch: #4f8f4a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  background: var(--surface-0); color: var(--text-primary); min-height: 100vh;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  padding: 24px;
+}
+.page { max-width: 1440px; margin: 0 auto; display: grid; gap: 16px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+h1 { font-size: 24px; margin: 0 0 4px; font-weight: 650; }
+.sub { color: var(--text-secondary); }
+.actions { display: flex; gap: 8px; align-items: center; }
+button, label.btn {
+  font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 6px 12px; cursor: pointer;
+}
+button:hover, label.btn:hover { border-color: var(--text-secondary); }
+.card { background: var(--surface-1); border-radius: 10px; padding: 16px; border: 1px solid var(--grid); min-width: 0; }
+.card h2 { font-size: 14px; font-weight: 650; margin: 0 0 10px; }
+.card h3 { font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+.row { display: grid; gap: 16px; }
+.r-top { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); }
+.r-bottom { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+@media (max-width: 1100px) { .r-top, .r-bottom { grid-template-columns: minmax(0, 1fr); } }
+
+/* tiles */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { background: var(--surface-1); border: 1px solid var(--grid); border-radius: 10px; padding: 12px 14px; }
+.tile .lbl { color: var(--text-secondary); font-size: 12px; }
+.tile .val { font-size: 22px; font-weight: 600; margin-top: 2px; }
+.tile .val.hero { font-size: 48px; line-height: 1.05; }
+.tile .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; border: 1px solid var(--rule); }
+
+/* tabelas */
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { color: var(--text-secondary); font-weight: 600; font-size: 12px; text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+tr.total td { font-weight: 650; border-top: 1px solid var(--rule); border-bottom: none; }
+td .pct { color: var(--text-secondary); margin-left: 4px; }
+.scroll { overflow-x: auto; }
+.foot { color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
+
+/* campos */
+.pitches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1100px) { .pitches { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.pitch-panel h3 { margin: 0 0 6px; font-size: 13px; }
+.pitch-panel svg { width: 100%; height: auto; display: block; }
+.empty { fill: var(--text-secondary); font-size: 3.2px; text-anchor: middle; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 12px; color: var(--text-secondary); font-size: 12px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key-line { width: 28px; height: 0; border-top: 2px solid; display: inline-block; }
+
+/* gráficos */
+.charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1100px) { .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.chart h3 { margin: 0; font-size: 13px; }
+.chart .cap { color: var(--text-secondary); font-size: 12px; margin-bottom: 4px; }
+.chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+.axis text { fill: var(--text-secondary); font-size: 10px; }
+.axis line, .axis path { stroke: var(--grid); }
+.grid line { stroke: var(--grid); stroke-width: 1; }
+.ref-line { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.lbl-sm { fill: var(--text-secondary); font-size: 10px; }
+.lbl-strong { fill: var(--text-primary); font-size: 10.5px; font-weight: 600; }
+.glyph { display: inline-block; width: 0; height: 0; margin-right: 6px; vertical-align: 1px; }
+.glyph.up { border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid var(--acc); }
+.glyph.down { border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 9px solid var(--dec); }
+
+/* tooltip */
+#tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12);
+  display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#tip b { font-weight: 600; }
+.hit { cursor: default; }
+details { margin-top: 4px; }
+summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+.notes { color: var(--text-secondary); font-size: 12px; display: grid; gap: 4px; }
+.notes p { margin: 0; }
+.warn { border-left: 3px solid #f2a600; padding: 8px 12px; background: var(--surface-1); border-radius: 6px; }
+
+/* decisões */
+.r-dec { grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); }
+@media (max-width: 1100px) { .r-dec { grid-template-columns: minmax(0, 1fr); } }
+tr.sel td { background: var(--series-total-wash); }
+tbody tr.click { cursor: pointer; }
+tbody tr.click:hover td { background: var(--surface-0); }
+tbody tr.click:focus-visible { outline: 2px solid var(--series-total); outline-offset: -2px; }
+.viewer svg { width: 100%; max-width: 360px; height: auto; display: block; margin: 0 auto; }
+.viewer .cap { color: var(--text-secondary); font-size: 12px; margin: 6px 0 0; }
+.hbar { display: grid; grid-template-columns: 92px 1fr 40px; gap: 6px 10px; align-items: center; font-variant-numeric: tabular-nums; }
+.hbar .bar { height: 14px; border-radius: 0 4px 4px 0; background: var(--series-total); min-width: 0; }
+.hbar .bar.muted { background: var(--rule); }
+.hbar .n { text-align: right; }
+.seg { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; background: transparent; min-width: 90px; }
+.seg i { display: block; height: 100%; }
+.tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--rule); color: var(--text-secondary); }
+.tag.ok { border-color: #008a17; color: #008a17; }
+.small { font-size: 12px; color: var(--text-secondary); }
+.r-sp { grid-template-columns: repeat(2, minmax(0, 220px)) minmax(0, 1fr); }
+@media (max-width: 1100px) { .r-sp { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.sp-key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--surface-1); }
+
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  .viz-root { padding: 0; background: #fff; }
+  .actions, details { display: none !important; }
+  .card, .tile { break-inside: avoid; border-color: #ddd; }
+}
+</style>
+</head>
+<body class="viz-root">
+<div class="page" id="app">
+  <header>
+    <div>
+      <h1>Relatório de desempenho físico – Árbitro (vídeo)</h1>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <div class="actions">
+      <label class="btn" title="Abrir outro *_referee.json gerado pelo referee_report.py">
+        Carregar dados (JSON)<input type="file" id="file" accept=".json,application/json" hidden>
+      </label>
+      <button id="theme" type="button" title="Alternar tema claro/escuro">Tema</button>
+      <button type="button" onclick="window.print()">Imprimir / PDF</button>
+    </div>
+  </header>
+  <div id="content"></div>
+</div>
+<div id="tip" role="status"></div>
+
+<script>
+const REPORT_DATA = /*__REPORT_DATA__*/null;
+
+/* ------------------------------------------------------------------ formatação */
+const nf = (d = 0) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmt = (v, d = 0) => (v === null || v === undefined || Number.isNaN(v)) ? "—" : nf(d).format(v);
+const signed = (v, d = 1) => (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), d);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mmss = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const winLabel = W => W >= 60 && W % 60 === 0 ? `${W / 60} min` : W >= 60 ? `${fmt(W / 60, 1)} min` : `${W} s`;
+const minRange = (a, b, W) => W >= 120 ? `${Math.floor(a)}–${Math.round(b - a + Math.floor(a))}` : `${mmss(a * 60)}–${mmss(b * 60)}`;
+const pctOf = (v, tot) => tot > 0 ? Math.round(100 * v / tot) : 0;
+const NS = "http://www.w3.org/2000/svg";
+
+/* ------------------------------------------------------------------ tooltip */
+const tip = document.getElementById("tip");
+function showTip(ev, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+function bindTip(el, html) {
+  el.addEventListener("pointermove", e => showTip(e, typeof html === "function" ? html(e) : html));
+  el.addEventListener("pointerleave", hideTip);
+}
+
+function svgEl(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+/* ------------------------------------------------------------------ campo */
+// Campo na vertical: x do campo (0–105, comprimento) vira a altura; y (0–68) a largura.
+const PAD = 2;
+function pitchSvg(L, W) {
+  const svg = svgEl("svg", { viewBox: `${-PAD} ${-PAD} ${W + 2 * PAD} ${L + 2 * PAD}`, role: "img" });
+  svgEl("rect", { x: -PAD, y: -PAD, width: W + 2 * PAD, height: L + 2 * PAD, fill: "var(--pitch)", rx: 1 }, svg);
+  const g = svgEl("g", { fill: "none", stroke: "var(--pitch-line)", "stroke-width": 0.35 }, svg);
+  const cx = W / 2, cy = L / 2;
+  svgEl("rect", { x: 0, y: 0, width: W, height: L }, g);
+  svgEl("line", { x1: 0, y1: cy, x2: W, y2: cy }, g);
+  svgEl("circle", { cx, cy, r: 9.15 }, g);
+  for (const top of [true, false]) {
+    const y0 = top ? 0 : L, s = top ? 1 : -1;
+    svgEl("rect", { x: cx - 20.16, y: top ? 0 : L - 16.5, width: 40.32, height: 16.5 }, g);
+    svgEl("rect", { x: cx - 9.16, y: top ? 0 : L - 5.5, width: 18.32, height: 5.5 }, g);
+    // meia-lua: arco de raio 9,15 a partir da marca do pênalti, fora da área
+    const py = y0 + s * 11, dy = 16.5 - 11, dx = Math.sqrt(9.15 ** 2 - dy ** 2);
+    svgEl("path", { d: `M ${cx - dx} ${y0 + s * 16.5} A 9.15 9.15 0 0 ${top ? 0 : 1} ${cx + dx} ${y0 + s * 16.5}` }, g);
+    svgEl("circle", { cx, cy: py, r: 0.4, fill: "var(--pitch-line)", stroke: "none" }, g);
+  }
+  svgEl("circle", { cx, cy, r: 0.4, fill: "var(--pitch-line)", stroke: "none" }, g);
+  return svg;
+}
+const P = (L, x, y) => [y, L - x];  // (x, y) do campo → (px, py) no SVG
+
+function heatRgba(v) {
+  // rampa quente sequencial: amarelo claro → laranja → vermelho escuro, com opacidade crescente
+  const stops = [[0, [246, 215, 67]], [0.5, [240, 138, 36]], [1, [200, 30, 30]]];
+  let i = 0; while (i < stops.length - 2 && v > stops[i + 1][0]) i++;
+  const [a, ca] = stops[i], [b, cb] = stops[i + 1], t = (v - a) / (b - a);
+  const c = ca.map((x, k) => Math.round(x + (cb[k] - x) * t));
+  return [...c, Math.round(255 * Math.min(0.85, 0.15 + 0.75 * v))];
+}
+
+function heatPanel(half, L, W) {
+  const svg = pitchSvg(L, W);
+  if (!half) return emptyPitch(svg, L, W);
+  const H = half.heat, nx = H.length, ny = H[0].length;
+  const cv = document.createElement("canvas"); cv.width = ny; cv.height = nx;
+  const ctx = cv.getContext("2d"), img = ctx.createImageData(ny, nx);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    const v = H[i][j], o = ((nx - 1 - i) * ny + j) * 4;
+    if (v < 0.04) continue;
+    const c = heatRgba(v); img.data.set(c, o);
+  }
+  ctx.putImageData(img, 0, 0);
+  const im = svgEl("image", { href: cv.toDataURL(), x: 0, y: 0, width: W, height: L, preserveAspectRatio: "none" });
+  svg.insertBefore(im, svg.children[1]);
+  if (half.pos?.diagonal) {
+    const [[ax, ay], [bx, by]] = half.pos.diagonal, [x0, y0] = P(L, ax, ay), [x1, y1] = P(L, bx, by);
+    svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "#fff", "stroke-width": 0.45, "stroke-dasharray": "2 1.4", opacity: 0.9 }, svg);
+  }
+  const hit = svgEl("rect", { x: 0, y: 0, width: W, height: L, fill: "transparent", class: "hit" }, svg);
+  bindTip(hit, e => {
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const i = Math.floor(L - q.y), j = Math.floor(q.x);
+    const v = (H[i] && H[i][j]) || 0;
+    return `<b>${half.name}</b><br>Posição: ${fmt(L - q.y, 0)} m × ${fmt(q.x, 0)} m<br>Intensidade relativa: ${fmt(100 * v, 0)}%`;
+  });
+  svg.setAttribute("aria-label", `Mapa de calor do árbitro – ${half.name}`);
+  return svg;
+}
+
+function runsPanel(half, L, W) {
+  const svg = pitchSvg(L, W);
+  if (!half) return emptyPitch(svg, L, W);
+  const defs = svgEl("defs", {}, svg);
+  for (const [id, col] of [["ah-run", "var(--run)"], ["ah-sprint", "var(--sprint)"]]) {
+    const m = svgEl("marker", { id, viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 4.5, markerHeight: 4.5, orient: "auto-start-reverse" }, defs);
+    svgEl("path", { d: "M0 0 L10 5 L0 10 z", fill: col }, m);
+  }
+  const sorted = [...half.runs].sort((a, b) => a.sprint - b.sprint);  // sprints por cima
+  for (const r of sorted) {
+    const [x0, y0] = P(L, r.x0, r.y0), [x1, y1] = P(L, r.x1, r.y1);
+    const col = r.sprint ? "var(--sprint)" : "var(--run)";
+    svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: col, "stroke-width": r.sprint ? 0.8 : 0.5,
+      "stroke-linecap": "round", "marker-end": `url(#${r.sprint ? "ah-sprint" : "ah-run"})` }, svg);
+    const hit = svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "transparent", "stroke-width": 3.5, class: "hit" }, svg);
+    bindTip(hit, `<b>${r.sprint ? "Sprint ≥ 25 km/h" : "Corrida 20–25 km/h"}</b><br>Minuto ${fmt(r.t / 60, 1)} do tempo<br>V máx. ${fmt(r.vmax, 1)} km/h · ${fmt(r.dist, 0)} m`);
+  }
+  if (!half.runs.length) svgEl("text", { x: W / 2, y: L / 2 - 12, class: "empty" }, svg).textContent = "nenhuma corrida ≥ 20 km/h";
+  svg.setAttribute("aria-label", `Deslocamentos de alta intensidade – ${half.name}: ${half.runs.length} corridas`);
+  return svg;
+}
+
+function accPanel(half, L, W) {
+  const svg = pitchSvg(L, W);
+  if (!half) return emptyPitch(svg, L, W);
+  const placed = [];
+  for (const p of half.peaks) {
+    const up = p.id[0] === "A";
+    const [cx, cy] = P(L, p.x, p.y), s = 1.9;
+    const d = up ? `M${cx} ${cy - s} L${cx + s} ${cy + s * 0.8} L${cx - s} ${cy + s * 0.8} Z`
+                 : `M${cx} ${cy + s} L${cx + s} ${cy - s * 0.8} L${cx - s} ${cy - s * 0.8} Z`;
+    svgEl("path", { d, fill: up ? "var(--acc)" : "var(--dec)", stroke: "var(--surface-1)", "stroke-width": 0.5 }, svg);
+    // etiqueta sem sobrepor as anteriores
+    let lx = cx + 2.6, ly = cy + 2.2;
+    for (let k = 0; k < 8 && placed.some(q => Math.abs(q[0] - lx) < 7.5 && Math.abs(q[1] - ly) < 4.2); k++) ly += 4.3;
+    if (lx + 7 > W + PAD) lx = cx - 9.6;
+    placed.push([lx, ly]);
+    svgEl("rect", { x: lx - 0.6, y: ly - 3.2, width: 7.6, height: 4, rx: 0.6, fill: up ? "var(--acc)" : "var(--dec)" }, svg);
+    const t = svgEl("text", { x: lx + 3.2, y: ly - 0.2, "text-anchor": "middle", "font-size": 2.9, "font-weight": 700, fill: "#fff" }, svg);
+    t.textContent = p.id;
+    const hit = svgEl("circle", { cx, cy, r: 3.5, fill: "transparent", class: "hit" }, svg);
+    bindTip(hit, `<b>${p.id} · ${up ? "aceleração" : "desaceleração"}</b><br>${esc(p.clock)} · min ${fmt(p.min, 1)}<br>${signed(p.value)} m/s² a ${fmt(p.speed, 1)} km/h`);
+  }
+  if (!half.peaks.length) svgEl("text", { x: W / 2, y: L / 2 - 12, class: "empty" }, svg).textContent = "sem picos";
+  svg.setAttribute("aria-label", `Maiores acelerações e desacelerações – ${half.name}`);
+  return svg;
+}
+
+function emptyPitch(svg, L, W) {
+  svgEl("rect", { x: 0, y: 0, width: W, height: L, fill: "var(--surface-1)", opacity: 0.55 }, svg);
+  const t = svgEl("text", { x: W / 2, y: L / 2 - 3, class: "empty" }, svg); t.textContent = "sem dados deste tempo";
+  const t2 = svgEl("text", { x: W / 2, y: L / 2 + 2, class: "empty" }, svg); t2.textContent = "(informe --half no gerador)";
+  return svg;
+}
+
+/* ------------------------------------------------------------------ gráfico de linha */
+function lineChart(half, key, opts) {
+  const Wd = 320, Ht = 190, m = { l: 34, r: 10, t: 22, b: 30 };
+  const svg = svgEl("svg", { viewBox: `0 0 ${Wd} ${Ht}`, role: "img" });
+  if (!half) {
+    svgEl("text", { x: Wd / 2, y: Ht / 2, "text-anchor": "middle", class: "lbl-sm" }, svg).textContent = "sem dados deste tempo";
+    return svg;
+  }
+  const xs = half.series.t, ys = half.series[key];
+  const xMax = Math.max(1, half.duration_s / 60);
+  const yVals = ys.filter(v => v !== null);
+  const avg = key === "total" ? half.avg_mpm : half.avg_mpm_hi;
+  const w = half.worst.find(r => r.criterion === key);
+  let yMax = Math.max(opts.minMax, ...yVals, avg || 0);
+  const step = niceStep(yMax / 4); yMax = Math.ceil(yMax / step) * step;
+  const X = v => m.l + (v / xMax) * (Wd - m.l - m.r), Y = v => Ht - m.b - (v / yMax) * (Ht - m.t - m.b);
+  // grade e eixos
+  const grid = svgEl("g", { class: "grid" }, svg), ax = svgEl("g", { class: "axis" }, svg);
+  for (let v = 0; v <= yMax + 1e-9; v += step) {
+    svgEl("line", { x1: m.l, x2: Wd - m.r, y1: Y(v), y2: Y(v) }, grid);
+    const t = svgEl("text", { x: m.l - 5, y: Y(v) + 3.5, "text-anchor": "end" }, ax); t.textContent = fmt(v, 0);
+  }
+  const xs_ = niceStep(xMax / 5);
+  for (let v = 0; v <= xMax + 1e-9; v += xs_) {
+    const t = svgEl("text", { x: X(v), y: Ht - m.b + 13, "text-anchor": "middle" }, ax); t.textContent = fmt(v, xs_ < 1 ? 1 : 0);
+  }
+  svgEl("text", { x: (m.l + Wd - m.r) / 2, y: Ht - 3, "text-anchor": "middle", class: "lbl-sm" }, svg).textContent = "minuto do tempo";
+  const yl = svgEl("text", { x: 10, y: (m.t + Ht - m.b) / 2, "text-anchor": "middle", class: "lbl-sm", transform: `rotate(-90 10 ${(m.t + Ht - m.b) / 2})` }, svg);
+  yl.textContent = "m/min";
+  // faixa do pior cenário
+  if (w) {
+    svgEl("rect", { x: X(w.start_min), y: m.t, width: Math.max(1.5, X(w.end_min) - X(w.start_min)), height: Ht - m.t - m.b, fill: opts.wash }, svg);
+    const lx = Math.min(Math.max(X((w.start_min + w.end_min) / 2), m.l + 40), Wd - m.r - 40);
+    const lt = svgEl("text", { x: lx, y: m.t - 8, "text-anchor": "middle", class: "lbl-strong" }, svg);
+    lt.textContent = `pior ${winLabel(half.worst_window_s)}: ${fmt(w.mpm, 0)} m/min`;
+  }
+  // média (referência)
+  if (avg) {
+    svgEl("line", { x1: m.l, x2: Wd - m.r, y1: Y(avg), y2: Y(avg), class: "ref-line" }, svg);
+    const at = svgEl("text", { x: Wd - m.r, y: Y(avg) - 4, "text-anchor": "end", class: "lbl-sm" }, svg);
+    at.textContent = `média ${fmt(avg, key === "total" ? 0 : 1)}`;
+  }
+  // linha (quebra onde não há dado)
+  let d = "", pen = false;
+  xs.forEach((x, i) => {
+    const v = ys[i];
+    if (v === null) { pen = false; return; }
+    d += `${pen ? "L" : "M"}${X(x).toFixed(1)} ${Y(v).toFixed(1)} `; pen = true;
+  });
+  svgEl("path", { d, fill: "none", stroke: opts.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  // camada de hover: mira + ponto + tooltip
+  const cross = svgEl("line", { y1: m.t, y2: Ht - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, visibility: "hidden" }, svg);
+  const dot = svgEl("circle", { r: 4, fill: opts.color, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }, svg);
+  const hit = svgEl("rect", { x: m.l, y: m.t, width: Wd - m.l - m.r, height: Ht - m.t - m.b, fill: "transparent", class: "hit" }, svg);
+  hit.addEventListener("pointermove", e => {
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const xv = (q.x - m.l) / (Wd - m.l - m.r) * xMax;
+    let i = 0, best = Infinity;
+    xs.forEach((x, k) => { const dd = Math.abs(x - xv); if (dd < best) { best = dd; i = k; } });
+    cross.setAttribute("x1", X(xs[i])); cross.setAttribute("x2", X(xs[i])); cross.setAttribute("visibility", "visible");
+    if (ys[i] !== null) { dot.setAttribute("cx", X(xs[i])); dot.setAttribute("cy", Y(ys[i])); dot.setAttribute("visibility", "visible"); }
+    else dot.setAttribute("visibility", "hidden");
+    showTip(e, `<b>${half.name}</b> · minuto ${fmt(xs[i], 1)}<br>${opts.label}: ${ys[i] === null ? "sem dado (árbitro fora do vídeo)" : fmt(ys[i], key === "total" ? 0 : 1) + " m/min"}<br><span style="color:var(--text-secondary)">média do tempo: ${fmt(avg, key === "total" ? 0 : 1)} m/min</span>`);
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); hideTip(); });
+  svg.setAttribute("aria-label", `${opts.label} por minuto – ${half.name}`);
+  return svg;
+}
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(raw)), f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+/* ------------------------------------------------------------------ decisões e posicionamento */
+const TEAM_COL = { A: "#257de0", B: "#f47230" };
+const SP_KINDS = [["escanteio", "#257de0"], ["falta lateral", "#f47230"], ["falta perto da área", "#00b894"], ["pênalti", "#f2a600"]];
+const REL_COL = { frente: "#257de0", lado: "#9c9c9c", atras: "#f47230" };
+function srcNote(H, pr) {
+  const hs = H.filter(h => h && h.by_source);
+  if (!hs.length) return "";
+  const sum = k => hs.reduce((a, h) => a + (h.by_source[k] || 0), 0);
+  const fm = sum("full_m"), em = sum("est_m"), fs = sum("full_s"), es = sum("est_s");
+  if (!(fm + em)) return "";
+  const mpm = (m, s) => s > 0 ? fmt(m / (s / 60), 0) : "—";
+  const sc = pr.source_scale || {};
+  const scTxt = Object.keys(sc).length ? `Correção aplicada por origem: ${Object.entries(sc).map(([k, v]) => `${esc(k)} ×${fmt(v, 2)}`).join(", ")}.` : "Sem correção por origem (calibre com --source-scale contra o GPS).";
+  return `<p>• Origem da homografia: ${fmt(100 * em / (fm + em), 0)}% da distância vem de homografia estimada (pontos parciais ou fluxo óptico), que tende a medir mais que a homografia completa — ${mpm(em, es)} contra ${mpm(fm, fs)} m/min neste vídeo. ${scTxt}</p>`;
+}
+
+const TIPO = { falta: "falta", penalti: "pênalti", possivel_impedimento: "impedimento / falta de ataque (provável)", gol: "gol", interrupcao: "interrupção (outro motivo)" };
+const FAIXAS = ["0–5 m", "5–10 m", "10–15 m", "15–20 m", "> 20 m", "não visível"];
+const pct = v => v === null || v === undefined ? "—" : fmt(v, 0) + "%";
+const mean = a => { a = a.filter(v => v !== null && v !== undefined && !Number.isNaN(v)); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : null; };
+const median = a => { a = a.filter(v => v !== null && v !== undefined).sort((x, y) => x - y); if (!a.length) return null; const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+const share = (arr, f) => arr.length ? 100 * arr.filter(f).length / arr.length : null;
+
+function segBar(rel) {
+  if (!rel || rel.frente === null) return "—";
+  const parts = [["frente", "à frente"], ["lado", "ao lado"], ["atras", "atrás"]];
+  return `<span style="display:inline-flex;align-items:center;gap:8px"><span class="seg" role="img" aria-label="${parts.map(([k, n]) => `${n} ${rel[k]}%`).join(", ")}">${parts.map(([k]) => rel[k] > 0 ? `<i style="width:${rel[k]}%;background:${REL_COL[k]}"></i>` : "").join("")}</span>${parts.map(([k]) => fmt(rel[k], 0)).join(" / ")}</span>`;
+}
+
+function decisionSections(D) {
+  const X = D.decisions, dec = X.decisions, info = X.info || {};
+  const vis = dec.filter(d => d.dist !== null);
+  const counts = FAIXAS.map(f => dec.filter(d => d.faixa === f).length);
+  const maxC = Math.max(1, ...counts);
+  const halves = D.halves;
+  const decRows = dec.map((d, i) => `<tr class="click" tabindex="0" data-i="${i}">
+      <td><b>${d.id}</b></td><td>${esc(d.clock)}${d.t_src !== "apito" ? ` <span class="small" title="instante: ${esc(d.t_src)}">${d.t_src === "estimado" ? "≈" : "≈c"}</span>` : ""}</td><td>${halves[d.half]?.name ?? ""} ${fmt(d.min, 1)}'</td>
+      <td style="text-align:left">${esc(TIPO[d.tipo] || d.tipo)} ${d.status === "confirmada" ? '<span class="tag ok">confirmada</span>' : '<span class="tag">revisar</span>'}</td>
+      <td>${fmt(d.dist, 1)}</td><td>${esc(d.faixa)}</td><td>${d.angle === null ? "—" : fmt(d.angle, 0) + "°"} <span class="small">${esc(d.angle_cat)}</span></td>
+      <td>${d.n_line ?? "—"}</td><td>${esc(d.vision || "—")}${d.blocked !== null ? ` <span class="small">(${fmt(100 * d.blocked, 0)}%)</span>` : ""}</td>
+      <td>${esc(d.coverage || "—")}${d.closed_angle !== null ? ` <span class="small">${fmt(d.closed_angle, 0)}°</span>` : ""}</td>
+      <td>${fmt(d.speed, 1)} <span class="small">${esc(d.speed_cat)}</span></td>
+      <td>${d.ar_dist === null ? "—" : `${fmt(d.ar_dist, 1)} m · ${d.ar_angle === null ? "—" : fmt(d.ar_angle, 0) + "°"}`} <span class="small">${esc(d.ar_src)}${d.likely_ar ? " · do assistente?" : ""}</span></td></tr>`).join("");
+  const um = X.unmarked;
+  const sp = X.setpieces;
+  const zoneNames = ["dentro da área", "entrada da área", "corredor lateral", "intermediária ofensiva", "campo defensivo"];
+  const spRows = SP_KINDS.map(([k, c]) => {
+    const g = sp.filter(s => s.kind === k), seen = g.filter(s => s.ref);
+    return `<tr><td><span class="sp-key" style="background:${c}"></span>${k}</td><td>${g.length}</td><td>${seen.length}</td>${zoneNames.map(z => `<td>${seen.length ? fmt(100 * seen.filter(s => s.zone === z).length / seen.length, 0) + "%" : "—"}</td>`).join("")}<td>${fmt(mean(seen.map(s => s.dist)), 1)}</td></tr>`;
+  }).join("");
+  const posRows = halves.map(h => {
+    const p = h.pos || {};
+    const tl = (p.transitions || []);
+    return `<tr><td><b>${h.name}</b></td><td>${fmt(p.ball_dist, 1)}</td><td style="text-align:left">${segBar(p.rel)}</td><td>${pct(p.diag_in)}</td>
+      <td>${fmt(p.trans_d3, 1)}</td><td>${fmt(p.trans_d5, 1)}</td><td>${tl.length}</td>
+      <td>${fmt(p.area?.a90)}</td><td>${fmt(p.area?.a50)}</td></tr>`;
+  }).join("");
+  const blockTables = halves.map(h => `<h3>${h.name}</h3><div class="scroll"><table>
+      <thead><tr><th>Bloco (min)</th><th>Árbitro visível</th><th>Dist. (m)</th><th>m/min</th><th>≥20 km/h (m)</th><th>V máx.</th><th>Dist. à bola (m)</th><th>Frente / lado / atrás (%)</th><th>Na diagonal</th><th>Decisões</th><th>Dist. decisão (m)</th><th>Transição +5 s (m)</th></tr></thead>
+      <tbody>${(h.pos?.blocks || []).map(b => `<tr><td><b>${b.label}</b></td><td>${pct(100 * (b.coverage ?? 0))} <span class="small">${fmt(b.visible_min, 1)} min</span></td><td>${fmt(b.distance)}</td><td>${fmt(b.mpm)}</td><td>${fmt(b.hi)}</td><td>${fmt(b.v_max, 1)}</td><td>${fmt(b.ball_dist, 1)}</td><td style="text-align:left">${segBar(b.rel)}</td><td>${pct(b.diag_in)}</td><td>${b.decisions}</td><td>${fmt(b.dec_dist, 1)}</td><td>${fmt(b.trans_d5, 1)}</td></tr>`).join("")}</tbody></table></div>`).join("");
+  const align = halves.flatMap(h => (h.pos?.align || []).map(a => ({ ...a, half: h.name })));
+  const arRows = halves.map(h => { const s = h.pos?.ar_setup || {}; return `<tr><td><b>${h.name}</b></td><td style="text-align:left">assistente de cima cobre a metade ${s.far_left ? "esquerda" : "direita"} <span class="small">(${esc(s.source || "—")}; ${fmt(s.n_far)} / ${fmt(s.n_near)} observações em cima / embaixo)</span></td></tr>`; }).join("");
+  const arDec = dec.filter(d => d.likely_ar);
+
+  return `
+  <section class="card" style="margin-top:16px">
+    <h2>Decisões (instante do apito)</h2>
+    <div class="tiles" style="margin-bottom:14px">
+      <div class="tile"><div class="lbl">Decisões</div><div class="val">${dec.length}</div><div class="note">instante pelo apito em ${dec.filter(d => d.t_src === "apito").length} · parada coletiva ${dec.filter(d => d.t_src === "parada coletiva").length} · estimado ${dec.filter(d => d.t_src === "estimado").length}${info.audio ? "" : " (vídeo sem áudio)"}</div></div>
+      <div class="tile"><div class="lbl">Distância árbitro–lance</div><div class="val">${fmt(mean(vis.map(d => d.dist)), 1)} m</div><div class="note">mediana ${fmt(median(vis.map(d => d.dist)), 1)} m · árbitro visível em ${vis.length} de ${dec.length}</div></div>
+      <div class="tile"><div class="lbl">Velocidade na decisão</div><div class="val">${fmt(mean(vis.map(d => d.speed)), 1)} km/h</div><div class="note">${["parado", "trotando", "correndo", "sprint"].map(c => `${c} ${vis.filter(d => d.speed_cat === c).length}`).join(" · ")}</div></div>
+      <div class="tile"><div class="lbl">Visão livre</div><div class="val">${pct(share(vis, d => d.vision === "livre"))}</div><div class="note">parcial ${pct(share(vis, d => d.vision === "parcial"))} · total ${pct(share(vis, d => d.vision === "total"))}</div></div>
+      <div class="tile"><div class="lbl">Lance fechado (árbitro + assistente)</div><div class="val">${pct(share(vis.filter(d => d.coverage), d => d.coverage === "fechado"))}</div><div class="note">${vis.filter(d => d.ar_src === "observado").length} com o assistente visto, o resto estimado</div></div>
+    </div>
+    <div class="row r-dec">
+      <div>
+        <div class="scroll"><table id="dec-table">
+          <thead><tr><th>#</th><th>Horário</th><th>Min.</th><th style="text-align:left">Tipo</th><th>Dist. (m)</th><th>Faixa</th><th>Ângulo de visão</th><th>Na linha de visão</th><th>Visão</th><th>Cobertura</th><th>Vel. (km/h)</th><th>Assistente</th></tr></thead>
+          <tbody>${decRows || `<tr><td colspan="12">nenhuma decisão encontrada</td></tr>`}</tbody>
+        </table></div>
+        <div class="foot">Clique numa linha para ver o lance no campo. Horário sem marca = apito; ≈c = início da parada coletiva; ≈ = apito não ouvido, instante estimado pelo início da interrupção (contato ou parada da bola). "do assistente?" = impedimento provável ou lance a até 10 m da lateral do assistente.</div>
+      </div>
+      <div>
+        <h3 style="margin-top:0">Faixa de distância da decisão</h3>
+        <div class="hbar" role="img" aria-label="Decisões por faixa de distância: ${FAIXAS.map((f, i) => `${f} ${counts[i]}`).join(", ")}">
+          ${FAIXAS.map((f, i) => `<span>${f}</span><span class="bar ${f === "não visível" ? "muted" : ""}" style="width:${100 * counts[i] / maxC}%"></span><span class="n">${counts[i]}</span>`).join("")}
+        </div>
+        <h3>Lance</h3>
+        <div class="viewer" id="viewer"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Lances com contato e sem apito <span class="tag">revisar</span></h2>
+    <div class="small" style="margin-bottom:8px">Adversários a ≤ 1,2 m, com a bola a ≤ 3 m e queda de um deles ou aproximação ≥ 11 km/h, sem apito de 2 s antes a 5 s depois. É uma lista para revisão no vídeo, não uma contagem de erros.</div>
+    <div class="scroll"><table>
+      <thead><tr><th>Horário</th><th>Min.</th><th>Dist. do árbitro (m)</th><th>Faixa</th><th>Indício</th></tr></thead>
+      <tbody>${um.map(u => `<tr><td>${esc(u.clock)}</td><td>${halves[u.half]?.name ?? ""} ${fmt(u.min, 1)}'</td><td>${fmt(u.dist, 1)}</td><td>${esc(u.faixa)}</td><td>${u.fall ? "queda" : `aproximação ${fmt(u.closing_kmh, 0)} km/h`}</td></tr>`).join("") || `<tr><td colspan="5">nenhum</td></tr>`}</tbody>
+    </table></div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Posicionamento</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Tempo</th><th>Dist. média à bola (m)</th><th style="text-align:left">Em relação à bola: frente / lado / atrás (%)</th><th>Na diagonal</th><th>Transição +3 s (m)</th><th>Transição +5 s (m)</th><th>Transições</th><th>Área 90% (m²)</th><th>Área 50% (m²)</th></tr></thead>
+      <tbody>${posRows}</tbody>
+    </table></div>
+    <div class="legend" style="margin-top:8px">
+      <span><span class="sp-key" style="background:${REL_COL.frente}"></span>à frente da linha da bola</span>
+      <span><span class="sp-key" style="background:${REL_COL.lado}"></span>ao lado (± ${fmt(X.params?.lead_margin ?? 3, 0)} m)</span>
+      <span><span class="sp-key" style="background:${REL_COL.atras}"></span>atrás</span>
+      <span>Diagonal: linha tracejada branca nos mapas de calor</span>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Posicionamento em bolas paradas</h2>
+    <div class="row r-sp">
+      <div class="pitch-panel" id="sp-0"></div><div class="pitch-panel" id="sp-1"></div>
+      <div>
+        <div class="scroll"><table>
+          <thead><tr><th>Tipo</th><th>Lances</th><th>Árbitro visível</th>${zoneNames.map(z => `<th>${z}</th>`).join("")}<th>Dist. à bola (m)</th></tr></thead>
+          <tbody>${spRows}</tbody>
+        </table></div>
+        <div class="foot">Zona do árbitro no instante da cobrança, em relação ao gol atacado por quem cobra. No campo: o ponto é a posição do árbitro e o traço o liga à bola.</div>
+        <div class="legend">${SP_KINDS.map(([k, c]) => `<span><span class="sp-key" style="background:${c}"></span>${k}</span>`).join("")}</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Métricas por blocos de 15 minutos</h2>
+    ${blockTables}
+    <div class="foot">Cada bloco mostra a cobertura: com o árbitro pouco visível, a comparação entre blocos perde força.</div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Assistentes</h2>
+    <div class="scroll"><table><tbody>${arRows}</tbody></table></div>
+    <h3>Alinhamento com o penúltimo defensor (passes com impedimento, assistente visível)</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Tempo</th><th>Horário</th><th>Min.</th><th>x do assistente (m)</th><th>x da linha (m)</th><th>Desalinhamento (m)</th></tr></thead>
+      <tbody>${align.map(a => `<tr><td>${a.half}</td><td>${esc(a.clock)}</td><td>${fmt(a.min, 1)}</td><td>${fmt(a.ar_x, 1)}</td><td>${fmt(a.line_x, 1)}</td><td>${fmt(a.delta, 1)}</td></tr>`).join("") || `<tr><td colspan="6">nenhum passe com impedimento com o assistente visível</td></tr>`}</tbody>
+    </table></div>
+    <h3>Posição do assistente nas decisões prováveis dele</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>Horário</th><th style="text-align:left">Tipo</th><th>Dist. (m)</th><th>Ângulo</th><th>Posição</th></tr></thead>
+      <tbody>${arDec.map(d => `<tr><td>${d.id}</td><td>${esc(d.clock)}</td><td style="text-align:left">${esc(TIPO[d.tipo] || d.tipo)}</td><td>${fmt(d.ar_dist, 1)}</td><td>${d.ar_angle === null ? "—" : fmt(d.ar_angle, 0) + "° " + esc(d.ar_angle_cat)}</td><td>${esc(d.ar_src || "—")}</td></tr>`).join("") || `<tr><td colspan="6">nenhuma</td></tr>`}</tbody>
+    </table></div>
+  </section>`;
+}
+
+function decisionNotes(D) {
+  const p = D.decisions.params || {};
+  return `<p>• Decisão = instante do apito. Quando o apito não se destaca no áudio (narração e torcida), vale o início da parada coletiva e, sem ela, o início da interrupção; a tabela marca esses casos. O ponto do lance é o do contato detectado (ou a bola parada). Cartões não são detectados (entram como a falta que os gerou) e a vantagem, que não tem apito, não entra. Tipo e status vêm do foul_events.py: "revisar" = indícios incompletos.</p>
+    <p>• Ângulo de visão: entre a linha árbitro→lance e a linha que liga os dois atletas do contato (sem o par, o sentido do jogo). ≥ 60° lateral, 30–60° diagonal, &lt; 30° por trás ou de frente (pelo sentido do ataque de quem sofreu). Linha de visão e visão bloqueada: atletas (discos de ${fmt(p.body_r ?? 0.3, 1)} m) entre o árbitro e o lance, vistos de cima; bloqueio &lt; 15% livre, &lt; 70% parcial, senão total. Sem a altura dos corpos, é uma estimativa.</p>
+    <p>• Assistentes: posição observada quando aparecem; senão estimada na linha do penúltimo defensor (ou na bola, se mais perto do gol), na lateral e na metade que cada um cobre. Lance fechado = ângulo árbitro–lance–assistente ≥ 90°. Diagonal: linha entre os cantos opostos aos assistentes; dentro dela = até ${fmt(p.diag_width ?? 12, 0)} m.</p>
+    <p>• Posição relativa à bola: no eixo do ataque da equipe com a posse; ao lado = até ${fmt(p.lead_margin ?? 3, 0)} m. Transição: distância à bola 3 e 5 s depois do 1º toque da equipe que recuperou a posse. Área de cobertura: células de 2 × 2 m que somam 90% / 50% do tempo visível.</p>`;
+}
+
+function sceneSvg(d, L, W, halves) {
+  const svg = pitchSvg(L, W);
+  const sc = d.scene || {};
+  const C = (x, y) => P(L, x, y);
+  if (d.ref) {
+    const [x0, y0] = C(...d.ref), [x1, y1] = C(...d.point);
+    svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "#191919", "stroke-width": 0.35, "stroke-dasharray": "1.2 0.8" }, svg);
+  }
+  if (d.ar) {
+    const [x0, y0] = C(...d.ar), [x1, y1] = C(...d.point);
+    svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "#191919", "stroke-width": 0.25, "stroke-dasharray": "0.6 0.8", opacity: 0.7 }, svg);
+  }
+  for (const [x, y, team, tid, gk] of sc.players || []) {
+    const [cx, cy] = C(x, y), col = TEAM_COL[team] || "#9c9c9c";
+    const el = gk ? svgEl("rect", { x: cx - 1, y: cy - 1, width: 2, height: 2, rx: 0.3, fill: col, stroke: "#fff", "stroke-width": 0.35 }, svg)
+                  : svgEl("circle", { cx, cy, r: 1, fill: col, stroke: "#fff", "stroke-width": 0.35 }, svg);
+    bindTip(el, `${gk ? "Goleiro" : "Jogador"} · equipe ${esc(team)} · track ${tid}`);
+  }
+  for (const [x, y] of sc.pair || []) {
+    const [cx, cy] = C(x, y);
+    svgEl("circle", { cx, cy, r: 1.7, fill: "none", stroke: "#191919", "stroke-width": 0.35 }, svg);
+  }
+  const [px, py] = C(...d.point);
+  svgEl("path", { d: `M${px - 1.3} ${py - 1.3} L${px + 1.3} ${py + 1.3} M${px + 1.3} ${py - 1.3} L${px - 1.3} ${py + 1.3}`, stroke: "#ec4647", "stroke-width": 0.6 }, svg);
+  if (sc.ball) { const [bx, by] = C(...sc.ball); svgEl("circle", { cx: bx, cy: by, r: 0.75, fill: "#fff", stroke: "#191919", "stroke-width": 0.3 }, svg); }
+  if (d.ar) {
+    const [ax, ay] = C(...d.ar), est = d.ar_src !== "observado";
+    const el = svgEl("path", { d: `M${ax} ${ay - 1.5} L${ax + 1.5} ${ay} L${ax} ${ay + 1.5} L${ax - 1.5} ${ay} Z`, fill: est ? "#fff" : "#191919", stroke: "#191919", "stroke-width": 0.4 }, svg);
+    bindTip(el, `Assistente (${esc(d.ar_src)})<br>${fmt(d.ar_dist, 1)} m do lance`);
+  }
+  if (d.ref) {
+    const [rx, ry] = C(...d.ref);
+    const el = svgEl("circle", { cx: rx, cy: ry, r: 1.4, fill: "#191919", stroke: "#fff", "stroke-width": 0.5 }, svg);
+    bindTip(el, `Árbitro<br>${fmt(d.dist, 1)} m do lance · ${fmt(d.speed, 1)} km/h`);
+  } else {
+    svgEl("text", { x: W / 2, y: 4, class: "empty", fill: "#fff" }, svg).textContent = "árbitro fora do quadro no apito";
+  }
+  svg.setAttribute("aria-label", `Lance ${d.id}: posições no apito`);
+  return svg;
+}
+
+function showScene(D, i, L, W) {
+  const d = D.decisions.decisions[i], v = document.getElementById("viewer");
+  if (!v) return;
+  v.innerHTML = "";
+  document.querySelectorAll?.("#dec-table tr.sel").forEach(r => r.classList.remove("sel"));
+  document.querySelector?.(`#dec-table tr[data-i="${i}"]`)?.classList.add("sel");
+  if (!d) { v.innerHTML = `<div class="small">nenhuma decisão</div>`; return; }
+  v.appendChild(sceneSvg(d, L, W, D.halves));
+  const cap = document.createElement("div"); cap.className = "cap";
+  cap.innerHTML = `<b>#${d.id}</b> · ${esc(d.clock)} · ${esc(TIPO[d.tipo] || d.tipo)} · ${d.dist === null ? "árbitro fora do quadro" : `${fmt(d.dist, 1)} m, ${esc(d.angle_cat)}, visão ${esc(d.vision)}`}<br>
+    <span style="color:${TEAM_COL.A}">●</span> equipe A · <span style="color:${TEAM_COL.B}">●</span> equipe B · ■ goleiro · ● árbitro · ◆ assistente (vazado = estimado) · <span style="color:#ec4647">✕</span> lance · ○ par do contato`;
+  v.appendChild(cap);
+}
+
+function spPanel(D, h, L, W) {
+  const half = D.halves[h], svg = pitchSvg(L, W);
+  if (!half) return emptyPitch(svg, L, W);
+  const sp = D.decisions.setpieces.filter(s => s.half === h);
+  for (const s of sp) {
+    if (!s.ref) continue;
+    const col = (SP_KINDS.find(k => k[0] === s.kind) || [, "#999"])[1];
+    const [bx, by] = P(L, ...s.ball), [rx, ry] = P(L, ...s.ref);
+    svgEl("line", { x1: bx, y1: by, x2: rx, y2: ry, stroke: col, "stroke-width": 0.3, opacity: 0.8 }, svg);
+    svgEl("circle", { cx: bx, cy: by, r: 0.6, fill: "#fff", stroke: "#191919", "stroke-width": 0.2 }, svg);
+    const el = svgEl("circle", { cx: rx, cy: ry, r: 1.3, fill: col, stroke: "#fff", "stroke-width": 0.4 }, svg);
+    bindTip(el, `<b>${esc(s.kind)}</b> · ${esc(s.clock)} (min ${fmt(s.min, 1)})<br>Árbitro: ${esc(s.zone)} · ${fmt(s.dist, 1)} m da bola`);
+  }
+  if (!sp.some(s => s.ref)) svgEl("text", { x: W / 2, y: L / 2 - 12, class: "empty" }, svg).textContent = "sem bolas paradas com o árbitro visível";
+  svg.setAttribute("aria-label", `Bolas paradas – ${half.name}`);
+  return svg;
+}
+
+function mountDecisions(D, L, W) {
+  for (const h of [0, 1]) {
+    const el = document.getElementById(`sp-${h}`);
+    if (!el) continue;
+    el.innerHTML = `<h3>${D.halves[h]?.name || ["1º tempo", "2º tempo"][h]}</h3>`;
+    el.appendChild(spPanel(D, h, L, W));
+  }
+  const rows = document.querySelectorAll?.("#dec-table tbody tr.click") || [];
+  rows.forEach(r => {
+    const go = () => showScene(D, +r.dataset.i, L, W);
+    r.addEventListener("click", go);
+    r.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+  });
+  const first = D.decisions.decisions.findIndex(d => d.ref);
+  showScene(D, first >= 0 ? first : 0, L, W);
+}
+
+/* ------------------------------------------------------------------ montagem */
+function render(D) {
+  const root = document.getElementById("content");
+  root.innerHTML = "";
+  if (!D) {
+    root.innerHTML = `<div class="card warn">Sem dados. Gere o relatório com <code>python referee_report.py VIDEO</code> ou carregue um <code>*_referee.json</code>.</div>`;
+    return;
+  }
+  const M = D.meta, [L, W] = M.pitch, H = [D.halves[0] || null, D.halves[1] || null], G = D.game;
+  const pr = M.params || {};
+  document.title = `Relatório físico – ${M.referee}${M.match ? " – " + M.match : ""}`;
+  document.getElementById("subtitle").textContent = [
+    M.referee, M.match, M.date && `Jogo de ${M.date}`, `vídeo ${M.video}${M.fps ? ` (${fmt(M.fps, 0)} fps)` : ""}`,
+    `posição ~${fmt(M.hz, 0)} Hz (homografia do campo)`, M.clock ? "horários locais" : "horários = tempo do vídeo",
+  ].filter(Boolean).join("  ·  ");
+
+  const bandHead = D.bands.map(([a, b]) => `<th>${a}–${b}</th>`).join("");
+  const bandCells = (bands, tot) => bands.map(v => `<td>${fmt(v)}<span class="pct">(${pctOf(v, tot)}%)</span></td>`).join("");
+  const distRows = D.halves.map(h => `<tr><td><b>${h.name}</b></td><td>${fmt(h.distance)}</td>${bandCells(h.bands, h.distance)}<td>${fmt(h.v_avg, 1)}</td><td>${fmt(h.v_max, 1)}</td></tr>`).join("");
+  const hiRows = D.halves.map(h => `<tr><td><b>${h.name}</b></td><td>${h.runs20}</td><td>${h.sprints25}</td><td>${h.acc3}</td><td>${h.dec3}</td></tr>`).join("");
+  const cov = G.duration_s ? G.visible_s / G.duration_s : 0;
+  const kit = M.referee_id || {};
+
+  root.innerHTML = `
+  <div class="tiles" style="margin-bottom:16px">
+    <div class="tile"><div class="lbl">Distância no jogo</div><div class="val hero">${fmt(G.distance)} m</div><div class="note">medida no tempo em que o árbitro aparece</div></div>
+    <div class="tile"><div class="lbl">Velocidade máxima</div><div class="val">${fmt(G.v_max, 1)} km/h</div></div>
+    <div class="tile"><div class="lbl">Tempo analisado</div><div class="val">${mmss(G.duration_s)}</div><div class="note">${D.halves.map(h => `${h.name}: ${mmss(h.duration_s)}`).join(" · ")}</div></div>
+    <div class="tile"><div class="lbl">Árbitro visível</div><div class="val">${fmt(100 * cov, 0)}%</div><div class="note">${D.halves.map(h => `${h.name}: ${fmt(100 * h.coverage, 0)}%`).join(" · ")}</div></div>
+    <div class="tile"><div class="lbl">Uniforme identificado</div><div class="val"><span class="swatch" style="background:${esc(kit.kit_color || "#888")}"></span>${esc(kit.kit_color || "—")}</div><div class="note">por ${esc(kit.method || "cor")} · ${fmt(kit.tracks)} tracks</div></div>
+  </div>
+
+  <div class="row r-top">
+    <section class="card"><h2>Distância por faixa de velocidade (km/h) – m (% do total)</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Tempo</th><th>Total (m)</th>${bandHead}<th>V méd.</th><th>V máx.</th></tr></thead>
+        <tbody>${distRows}
+        <tr class="total"><td>Jogo</td><td>${fmt(G.distance)}</td>${bandCells(G.bands, G.distance)}<td>—</td><td>${fmt(G.v_max, 1)}</td></tr></tbody>
+      </table></div>
+    </section>
+    <section class="card"><h2>Ações de alta intensidade e acel./desacel. ≥ ${fmt(pr.acc_thr ?? 3, 0)} m/s²</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Tempo</th><th>Corridas ≥20</th><th>Sprints ≥25</th><th>Acel ≥${fmt(pr.acc_thr ?? 3, 0)}</th><th>Desacel ≥${fmt(pr.acc_thr ?? 3, 0)}</th></tr></thead>
+        <tbody>${hiRows}
+        <tr class="total"><td>Jogo</td><td>${G.runs20}</td><td>${G.sprints25}</td><td>${G.acc3}</td><td>${G.dec3}</td></tr></tbody>
+      </table></div>
+      <div class="foot">Eventos: ≥ ${fmt(pr.acc_thr ?? 3, 0)} m/s² por ≥ ${fmt(pr.acc_min_dur ?? 0.5, 1)} s (velocidade suavizada 0,5 s). Corrida: ≥ 20 km/h por ≥ ${fmt(pr.min_run ?? 1, 1)} s; sprint: corrida que passa de 25 km/h por ≥ ${fmt(pr.min_sprint ?? 0.5, 1)} s.</div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:16px">
+    <div class="pitches" id="pitches"></div>
+    <div class="legend">
+      <span><i class="key-line" style="border-color:var(--run)"></i>20–25 km/h</span>
+      <span><i class="key-line" style="border-color:var(--sprint)"></i>≥ 25 km/h (sprint)</span>
+      <span><i class="glyph up"></i>A1–A3: maiores acelerações</span>
+      <span><i class="glyph down"></i>D1–D3: maiores desacelerações</span>
+      <span>Mapa de calor: tempo de permanência relativo (mais escuro = mais tempo)</span>
+    </div>
+  </section>
+
+  <div class="row r-bottom" style="margin-top:16px">
+    <section class="card">
+      <div class="charts" id="charts"></div>
+      <h3 style="margin-top:16px">Pior cenário (janela móvel de ${winLabel(D.halves[0].worst_window_s)})</h3>
+      <div class="scroll"><table>
+        <thead><tr><th>Pior ${winLabel(D.halves[0].worst_window_s)}</th><th>Critério</th><th>Minutos</th><th>Total (m)</th><th>m/min</th><th>≥20 km/h (m)</th><th>≥25 km/h (m)</th><th>Acel/Desacel ≥${fmt(pr.acc_thr ?? 3, 0)}</th><th>Árbitro visível</th></tr></thead>
+        <tbody>${D.halves.flatMap(h => !h.worst.length ? [`<tr><td><b>${h.name}</b></td><td colspan="8" style="text-align:left">nenhuma janela com o árbitro visível em ≥ ${fmt(100 * (pr.worst_coverage ?? 0.7), 0)}% do tempo</td></tr>`] : h.worst.map(w => `<tr><td><b>${h.name}</b></td><td><span class="swatch" style="background:${w.criterion === "total" ? "var(--series-total)" : "var(--series-hi)"};border:none"></span>${w.criterion === "total" ? "dist. total" : "dist. ≥ 20"}</td><td>${minRange(w.start_min, w.end_min, h.worst_window_s)}</td><td>${fmt(w.total)}</td><td>${fmt(w.mpm)}</td><td>${fmt(w.hi)}</td><td>${fmt(w.sprint)}</td><td>${w.acc} / ${w.dec}</td><td>${fmt(100 * (w.coverage ?? 1), 0)}%</td></tr>`)).join("")}</tbody>
+      </table></div>
+      <details><summary>Tabela minuto a minuto (dados dos gráficos)</summary><div class="scroll" id="minute-table"></div></details>
+    </section>
+    <section class="card"><h2>Pontos de maior aceleração e desaceleração</h2><div id="peaks"></div></section>
+  </div>
+
+  ${D.decisions ? decisionSections(D) : ""}
+
+  <section class="card notes" style="margin-top:16px">
+    <p>• Pior cenário = janela móvel de ${winLabel(D.halves[0].worst_window_s)} com maior distância (azul) e com maior distância ≥ 20 km/h (laranja); faixas sombreadas no gráfico. Linha tracejada = média do tempo. Curvas = média móvel de 60 s (só para visualização); o valor de "pior ${winLabel(D.halves[0].worst_window_s)}" e a tabela são sem suavizar. Como o árbitro some do vídeo às vezes, m/min = distância ÷ tempo visível, e só entram janelas com o árbitro visível em ≥ ${fmt(100 * (pr.worst_coverage ?? 0.7), 0)}% do tempo.</p>
+    <p>• Valores calculados a partir do vídeo (${esc(M.video)}): árbitro detectado pelo RF-DETR e identificado pela cor do uniforme; posição no campo pela homografia (marcas do gramado), em grade de ${fmt(M.hz, 0)} Hz. Distância pela posição suavizada (${fmt(pr.pos_smooth ?? 0.7, 1)} s); faixas por velocidade suavizada (1 s). Tempos de cada período informados no gerador.</p>
+    <p>• Só conta o tempo em que o árbitro aparece no vídeo (${fmt(100 * cov, 0)}% do analisado): lacunas &gt; ${fmt(pr.max_gap ?? 1, 1)} s são ignoradas, por isso a distância total fica abaixo da real quando a câmera não o mostra. Velocidades &gt; ${fmt(pr.max_speed_kmh ?? 36, 0)} km/h descartadas.</p>
+    <p>• Acelerações: velocidade suavizada; o erro da homografia aparece como ruído: valores &gt; ${fmt(pr.max_acc ?? 9, 0)} m/s² são descartados e picos &gt; 6 m/s² podem não ser reais. Valores por vídeo podem diferir dos de GPS.</p>
+    ${srcNote(D.halves, pr)}
+    ${D.decisions ? decisionNotes(D) : ""}
+    <p>Gerado em ${esc(M.generated)}.</p>
+  </section>`;
+
+  const pitches = document.getElementById("pitches");
+  const panel = (title, svg) => { const d = document.createElement("div"); d.className = "pitch-panel"; d.innerHTML = `<h3>${title}</h3>`; d.appendChild(svg); pitches.appendChild(d); };
+  const nm = i => H[i]?.name || ["1º tempo", "2º tempo"][i];
+  panel(`Mapa de calor – ${nm(0)}`, heatPanel(H[0], L, W));
+  panel(`Mapa de calor – ${nm(1)}`, heatPanel(H[1], L, W));
+  panel(`Deslocamentos – ${nm(0)}`, runsPanel(H[0], L, W));
+  panel(`Deslocamentos – ${nm(1)}`, runsPanel(H[1], L, W));
+  panel(`Acel. e desacel. – ${nm(0)}`, accPanel(H[0], L, W));
+  panel(`Acel. e desacel. – ${nm(1)}`, accPanel(H[1], L, W));
+
+  const charts = document.getElementById("charts");
+  const chart = (i, key) => {
+    const d = document.createElement("div"); d.className = "chart";
+    const lbl = key === "total" ? "Distância total" : "Distância ≥ 20 km/h";
+    d.innerHTML = `<h3>${nm(i)}</h3><div class="cap">${lbl} (m/min)</div>`;
+    d.appendChild(lineChart(H[i], key, key === "total"
+      ? { color: "var(--series-total)", wash: "var(--series-total-wash)", label: lbl, minMax: 50 }
+      : { color: "var(--series-hi)", wash: "var(--series-hi-wash)", label: lbl, minMax: 5 }));
+    charts.appendChild(d);
+  };
+  chart(0, "total"); chart(1, "total"); chart(0, "hi"); chart(1, "hi");
+
+  // tabela minuto a minuto (amostra a cada minuto inteiro, ou a cada ponto se o trecho for curto)
+  document.getElementById("minute-table").innerHTML = D.halves.map(h => {
+    const s = h.series, every = h.duration_s >= 180 ? 1 : 0;
+    const rows = s.t.map((t, i) => ({ t, a: s.total[i], b: s.hi[i] }))
+      .filter((r, i) => every ? Math.abs(r.t - Math.round(r.t)) < 1e-6 : true)
+      .map(r => `<tr><td>${fmt(r.t, every ? 0 : 2)}</td><td>${fmt(r.a, 0)}</td><td>${fmt(r.b, 1)}</td></tr>`).join("");
+    return `<h3>${h.name}</h3><table><thead><tr><th>Minuto</th><th>Dist. total (m/min)</th><th>Dist. ≥ 20 km/h (m/min)</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }).join("");
+
+  if (D.decisions) mountDecisions(D, L, W);
+
+  document.getElementById("peaks").innerHTML = D.halves.map(h => `
+    <h3>${h.name}</h3>
+    <table><thead><tr><th>#</th><th>Horário</th><th>Min. do tempo</th><th>Valor (m/s²)</th><th>Vel. (km/h)</th></tr></thead>
+    <tbody>${h.peaks.map(p => `<tr><td><i class="glyph ${p.id[0] === "A" ? "up" : "down"}"></i><b>${p.id}</b></td><td>${esc(p.clock)}</td><td>${fmt(p.min, 1)}</td><td>${signed(p.value)}</td><td>${fmt(p.speed, 1)}</td></tr>`).join("") || `<tr><td colspan="5">sem picos</td></tr>`}</tbody></table>`).join("");
+}
+
+/* ------------------------------------------------------------------ início */
+document.getElementById("file").addEventListener("change", async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { render(JSON.parse(await f.text())); }
+  catch (err) { alert("JSON inválido: " + err.message); }
+  e.target.value = "";
+});
+document.getElementById("theme").addEventListener("click", () => {
+  const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = dark ? "light" : "dark";
+});
+render(REPORT_DATA);
+</script>
+</body>
+</html>

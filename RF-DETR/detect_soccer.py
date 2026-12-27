@@ -325,8 +325,28 @@ TEAM_SHORT = ["A", "B"]
 LAB_WEIGHTS = np.array([0.5, 1.0, 1.0], np.float32)
 
 
-def jersey_feature(frame: np.ndarray, box: np.ndarray) -> np.ndarray | None:
-    """Cor mediana (Lab) do tronco do jogador, ignorando pixels de grama."""
+GRASS_HUE_DEFAULT = (35, 85)
+
+
+def grass_hue_range(frame: np.ndarray) -> tuple[int, int]:
+    """Faixa de matiz (HSV do OpenCV) do gramado deste quadro.
+
+    A faixa fixa 35–85 engole uniformes amarelo-limão (matiz ~39): no árbitro quase metade do
+    tronco virava "grama". Mede-se o gramado no quadro reduzido (pixels esverdeados e saturados) e
+    fica-se com o p3–p97 com 3 de folga. Sem gramado suficiente vale a faixa fixa.
+    """
+    small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    g = (hsv[:, 0] >= 30) & (hsv[:, 0] <= 90) & (hsv[:, 1] > 40) & (hsv[:, 2] > 40)
+    if g.mean() < 0.15:
+        return GRASS_HUE_DEFAULT
+    lo, hi = np.percentile(hsv[g, 0], [3, 97])
+    return int(max(30, lo - 3)), int(min(90, hi + 3))
+
+
+def jersey_feature(frame: np.ndarray, box: np.ndarray,
+                   grass: tuple[int, int] = GRASS_HUE_DEFAULT) -> np.ndarray | None:
+    """Cor mediana (Lab) do tronco do jogador, ignorando pixels de grama (matiz em `grass`)."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
     if w < 4 or h < 8:
@@ -339,7 +359,7 @@ def jersey_feature(frame: np.ndarray, box: np.ndarray) -> np.ndarray | None:
     crop = frame[cy1:cy2, cx1:cx2]
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3)
     lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3)
-    grass = (hsv[:, 0] >= 35) & (hsv[:, 0] <= 85) & (hsv[:, 1] > 50) & (hsv[:, 2] > 40)
+    grass = (hsv[:, 0] >= grass[0]) & (hsv[:, 0] <= grass[1]) & (hsv[:, 1] > 50) & (hsv[:, 2] > 40)
     px = lab[~grass]
     if len(px) < max(4, 0.15 * len(lab)):
         px = lab  # camisa verde (ou recorte só de grama): usa tudo
@@ -374,9 +394,10 @@ class TeamClassifier:
         m = np.full(len(det), np.nan)
         if not self.fitted:
             return m
+        gr = grass_hue_range(frame)
         for i, c in enumerate(det.class_id):
             if class_name(names, int(c)) == "player":
-                f = jersey_feature(frame, det.xyxy[i])
+                f = jersey_feature(frame, det.xyxy[i], gr)
                 if f is not None:
                     d = np.linalg.norm(self.centers - f * LAB_WEIGHTS, axis=1)
                     m[i] = float((d[1] - d[0]) / (d[0] + d[1] + 1e-6))
@@ -548,9 +569,10 @@ def calibrate_teams(cap, detect, start: int, end: int, n_frames: int, names: lis
         if not ok:
             continue
         det = detect(frame)
+        gr = grass_hue_range(frame)
         for box, cid in zip(det.xyxy, det.class_id):
             if class_name(names, int(cid)) == "player":
-                f = jersey_feature(frame, box)
+                f = jersey_feature(frame, box, gr)
                 if f is not None:
                     feats.append(f)
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
@@ -1252,48 +1274,72 @@ class FrameRecord:
         self.released = False
         self.ball_state = ""      # detectada | prevista (BallTracker) | "" sem bola
         self.ball_aerial = False  # bola provavelmente no alto: projeção no gramado não vale
+        self.jersey: np.ndarray | None = None  # (N, 3) cor Lab do tronco nos quadros amostrados; NaN = sem
 
 
 class ImageTracker:
     """Liga as pessoas de um quadro analisado ao seguinte pela caixa na imagem (track_id).
 
-    Distância entre os pés, em alturas de caixa (`match_dist`), com atribuição gulosa do par mais
-    próximo; um track some depois de `max_age` s sem ser visto. Não usa a posição em metros, que é
-    justamente o que pode estar errado. O id existe já na detecção, antes da homografia e do filtro
-    de velocidade: a equipe é votada por track e a posse usa histerese por jogador.
+    Cada track guarda a última caixa e a velocidade dos pés na imagem (px/s, suavizada); a posição
+    é prevista para o instante do quadro (velocidade constante, que absorve também o movimento da
+    câmera) e a associação é ótima (húngaro) sobre a distância prevista em alturas de caixa, com
+    porta `match_dist`. Um track some depois de `max_age` s sem ser visto. Não usa a posição em
+    metros, que é justamente o que pode estar errado. O id existe já na detecção, antes da
+    homografia e do filtro de velocidade: a equipe é votada por track e a posse usa histerese por
+    jogador.
     """
 
-    def __init__(self, names: list[str], match_dist: float = 1.0, max_age: float = 1.0):
-        self.names, self.match_dist, self.max_age = names, match_dist, max_age
-        self.tracks: dict[int, tuple[np.ndarray, float]] = {}  # tid -> (caixa, último ts)
+    def __init__(self, names: list[str], match_dist: float = 1.0, max_age: float = 1.0,
+                 vel_alpha: float = 0.5):
+        self.names, self.match_dist, self.max_age, self.vel_alpha = names, match_dist, max_age, vel_alpha
+        # tid -> [caixa, último ts, velocidade dos pés (px/s) ou None]
+        self.tracks: dict[int, list] = {}
         self.next_id = 0
 
+    @staticmethod
+    def _feet(b: np.ndarray) -> np.ndarray:
+        return np.array([(b[0] + b[2]) / 2, b[3]], float)
+
     def update(self, ts: float, det: Detections) -> np.ndarray:
+        from scipy.optimize import linear_sum_assignment
         tids = np.full(len(det), -1, int)
         people = [k for k, c in enumerate(det.class_id) if class_name(self.names, int(c)) in PERSON_CLASSES]
         self.tracks = {t: v for t, v in self.tracks.items() if ts - v[1] <= self.max_age}
-        cands = []
-        for tid, (tb, _) in self.tracks.items():
-            for k in people:
-                b = det.xyxy[k]
-                h = ((tb[3] - tb[1]) + (b[3] - b[1])) / 2
-                d = float(np.hypot((tb[0] + tb[2] - b[0] - b[2]) / 2, tb[3] - b[3]))
-                if h > 0 and d <= self.match_dist * h:
-                    cands.append((d / h, tid, k))
-        cands.sort()
-        used_t, used_d = set(), set()
-        for _, tid, k in cands:
-            if tid in used_t or k in used_d:
-                continue
-            used_t.add(tid)
-            used_d.add(k)
-            tids[k] = tid
+        tlist = list(self.tracks)
+        if tlist and people:
+            C = np.full((len(tlist), len(people)), 1e6)
+            for a, tid in enumerate(tlist):
+                tb, tt, vel = self.tracks[tid]
+                pred = self._feet(tb)
+                if vel is not None:
+                    pred = pred + vel * min(ts - tt, 0.5)
+                th = tb[3] - tb[1]
+                for c, k in enumerate(people):
+                    b = det.xyxy[k]
+                    h = (th + (b[3] - b[1])) / 2
+                    if h <= 0:
+                        continue
+                    d = float(np.hypot(*(self._feet(b) - pred))) / h
+                    if d <= self.match_dist:
+                        # caixas de tamanho muito diferente quase nunca são a mesma pessoa
+                        C[a, c] = d + 0.5 * abs(np.log(max(b[3] - b[1], 1) / max(th, 1)))
+            rows, cols = linear_sum_assignment(C)
+            for a, c in zip(rows, cols):
+                if C[a, c] >= 1e6:
+                    continue
+                tid, k = tlist[a], people[c]
+                tb, tt, vel = self.tracks[tid]
+                dt = ts - tt
+                if dt > 0:
+                    v = (self._feet(det.xyxy[k]) - self._feet(tb)) / dt
+                    vel = v if vel is None else (1 - self.vel_alpha) * vel + self.vel_alpha * v
+                self.tracks[tid] = [det.xyxy[k].copy(), ts, vel]
+                tids[k] = tid
         for k in people:
-            if k not in used_d:
+            if tids[k] < 0:
                 tids[k] = self.next_id
+                self.tracks[self.next_id] = [det.xyxy[k].copy(), ts, None]
                 self.next_id += 1
-        for k in people:
-            self.tracks[int(tids[k])] = (det.xyxy[k].copy(), ts)
         return tids
 
 
@@ -3504,7 +3550,7 @@ class VideoSink:
 CSV_FIELDS = ["frame", "timestamp", "class_id", "class_name", "confidence",
               "x1", "y1", "x2", "y2", "width", "height", "center_x", "center_y", "area", "team",
               "pitch_x", "pitch_y", "pitch_flag", "pitch_x_raw", "pitch_y_raw", "track_id",
-              "ball_state", "ball_aerial"]
+              "ball_state", "ball_aerial", "jersey_L", "jersey_a", "jersey_b"]
 POSSESSION_FIELDS = ["frame", "timestamp", "ball_detected", "team_near_ball", "possession_team",
                      "seconds_A", "seconds_B", "pct_A", "pct_B"]
 PITCH_FIELDS = ["frame", "timestamp", "keypoints", "homography", "fresh",
@@ -3709,6 +3755,8 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                 "track_id": int(rec.track[k]) if rec.track[k] >= 0 else "",
                 "ball_state": rec.ball_state if name == "ball" else "",
                 "ball_aerial": int(rec.ball_aerial) if name == "ball" else "",
+                **({"jersey_L": fmt(rec.jersey[k, 0]), "jersey_a": fmt(rec.jersey[k, 1]),
+                    "jersey_b": fmt(rec.jersey[k, 2])} if rec.jersey is not None else {}),
             })
 
     def finish_img(rec: FrameRecord, img: np.ndarray) -> None:
@@ -3758,6 +3806,7 @@ def run(args: argparse.Namespace, detector=None) -> dict:
             return None
         return f
 
+    next_jersey_t = -1.0
     with open(csv_path, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         writer.writeheader()
@@ -3823,6 +3872,17 @@ def run(args: argparse.Namespace, detector=None) -> dict:
                                        poss=tracker.team if tracker else None,
                                        pitch_src=mapper.source if mapper else "")
                 last_rec.track = tids
+                if args.jersey_every > 0 and ts >= next_jersey_t:
+                    # cor do tronco de cada pessoa (para achar o árbitro pelo uniforme depois)
+                    next_jersey_t = ts + args.jersey_every
+                    jf = np.full((len(det), 3), np.nan)
+                    gr = grass_hue_range(frame)
+                    for k, c in enumerate(det.class_id):
+                        if class_name(names, int(c)) != "ball":
+                            v = jersey_feature(frame, det.xyxy[k], gr)
+                            if v is not None:
+                                jf[k] = v
+                    last_rec.jersey = jf
                 if ball_tracker:
                     last_rec.ball_state, last_rec.ball_aerial = ball_tracker.state, ball_tracker.aerial
                 elif is_ball.any():
@@ -4015,6 +4075,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="lado (px do quadro original) do recorte extra em volta da bola prevista, "
                         "quando ela não é achada com confiança no quadro inteiro (0 desliga; padrão 640)")
     p.add_argument("--output-width", type=int, default=1920, help="largura do vídeo anotado (padrão 1920; 0 = original)")
+    p.add_argument("--jersey-every", type=float, default=0.5,
+                   help="grava a cor do tronco (jersey_L/a/b, Lab) de cada pessoa a cada N s no CSV "
+                        "(usada pelo referee_report.py; padrão 0.5; 0 desliga)")
     p.add_argument("--no-video", action="store_true", help="não gera o vídeo anotado, só o CSV")
     p.add_argument("--hide-conf", action="store_true", help="não mostra a confiança nos rótulos")
     p.add_argument("--optimize", action="store_true",

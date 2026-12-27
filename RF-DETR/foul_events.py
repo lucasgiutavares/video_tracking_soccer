@@ -3,12 +3,18 @@
 Registro de faltas marcadas, a partir do CSV de detecções do detect_soccer.py (com --pitch) e do
 áudio do vídeo. Não usa GPU nem o detector.
 
-  1. apito:    trechos tonais, curtos e estáveis no áudio (2,2 a 4,6 kHz);
-     1b. sem apito no áudio, a "parada coletiva" faz o papel dele: todos os atletas desaceleram
-         juntos e ficam andando por alguns segundos (fonte = parada_coletiva, nunca "confirmada");
+  1. apito:    tom plano (frequência fixa), curto e muito mais estreito que o som em volta, na
+               faixa do apito do árbitro, estimada no próprio jogo (moda dos tons fortes e planos,
+               ~3,5 a 4,6 kHz). Cânticos e vaias da torcida deslizam de altura e são descartados;
+     1b. "parada coletiva": todos os atletas desaceleram juntos e ficam andando por alguns
+         segundos. Confirma o apito que vem junto (sobe a pontuação dele) e, sozinha, cobre o
+         apito encoberto pela torcida ou o vídeo sem áudio (fonte = parada_coletiva, nunca
+         "confirmada");
   2. parada:   bola imóvel no campo, descartando bolas reservas e marcas do gramado;
   3. reinício: a bola sai do ponto com um cobrador ao lado; lateral, escanteio, tiro de meta,
-               saída de centro e bola com o goleiro são descartados. Quem cobra sofreu a falta;
+               saída de centro e bola com o goleiro são descartados. Quem cobra sofreu a falta.
+               Depois do apito vale o 1º reinício limpo (a bola ainda fica uns instantes no lugar
+               da falta), e "lateral" logo após o apito, sem a bola ter saído, é falta junto à linha;
   4. contato:  par de adversários em disputa perto da bola pouco antes do apito ou da parada;
   5. registro: uma linha por falta em <nome>_fouls.csv e um clipe para revisão.
 
@@ -114,56 +120,87 @@ def is_silent(y: np.ndarray) -> bool:
     return float(np.percentile(np.abs(y[::97].astype(np.float32)), 99)) < 8
 
 
-def detect_whistles(y: np.ndarray, fmin: float = 2200, fmax: float = 4600, min_tone_db: float = 14,
-                    min_rise_db: float = 8, min_dur: float = 0.15, merge: float = 1.2) -> list[Whistle]:
-    """Tom estreito na faixa do apito, estável na frequência e que não existia segundos antes."""
+def _tonal_frames(y: np.ndarray, fmin: float, fmax: float) -> tuple[np.ndarray, ...]:
+    """Por quadro de 16 ms: frequência do pico, proeminência local (pico menos a mediana de ±100 a
+    ±400 Hz em volta: tom estreito) e subida (pico menos o fundo daquela frequência no minuto)."""
     win = np.hanning(N_FFT).astype(np.float32)
     freqs = np.fft.rfftfreq(N_FFT, 1 / AUDIO_SR)
     band = np.flatnonzero((freqs >= fmin) & (freqs <= fmax))
     bf, dt = freqs[band], HOP / AUDIO_SR
     n_frames = max(0, (len(y) - N_FFT) // HOP + 1)
     block = int(60 / dt)
-    tone, peak, rise = (np.zeros(n_frames, np.float32) for _ in range(3))
-    bg = None                            # nível de fundo por frequência (dB), de todo o bloco
+    near = np.r_[-26:-6, 6:26]                    # vizinhança em bins (15,6 Hz cada)
+    prom, peak, rise = (np.zeros(n_frames, np.float32) for _ in range(3))
     for a in range(0, n_frames, block):
         b = min(a + block, n_frames)
         seg = y[a * HOP:(b - 1) * HOP + N_FFT].astype(np.float32)
         fr = np.lib.stride_tricks.sliding_window_view(seg, N_FFT)[::HOP] * win
-        pw = np.abs(np.fft.rfft(fr, axis=1)[:, band]) ** 2
-        # o trinado espalha a energia do apito por ~±100 Hz: soma em 9 bins (140 Hz) antes de medir
-        cs = np.cumsum(np.pad(pw, ((0, 0), (5, 4)), mode="edge"), axis=1, dtype=np.float64)
-        db = 10 * np.log10((cs[:, 9:] - cs[:, :-9]) / 9 + 1.0)
+        db = 10 * np.log10(np.abs(np.fft.rfft(fr, axis=1)[:, band]) ** 2 + 1.0)
         k = db.argmax(1)
-        pk = db[np.arange(len(k)), k]
-        # um tom contínuo (torcida, corneta) sobe a mediana da própria frequência
-        cur = np.percentile(db, 60, axis=0)
-        bg = cur if bg is None or b - a == block else np.maximum(cur, bg)
-        tone[a:b] = pk - np.median(db, axis=1)
-        rise[a:b] = pk - bg[k]
+        rows = np.arange(len(k))
+        pk = db[rows, k]
+        nb = np.clip(k[:, None] + near, 0, len(band) - 1)
+        prom[a:b] = pk - np.median(db[rows[:, None], nb], axis=1)
+        rise[a:b] = pk - np.median(db, axis=0)[k]
         peak[a:b] = bf[k]
-    ok = (tone >= min_tone_db) & (rise >= min_rise_db)
+    return prom, rise, peak, dt
 
-    raw: list[Whistle] = []
-    i = 0
-    while i < n_frames:
+
+def _tonal_events(prom, rise, peak, dt, min_frames: int = 6) -> list[dict]:
+    """Trechos contínuos de tom estreito, com frequência, oscilação e inclinação."""
+    ok = (prom >= 10) & (rise >= 6)
+    ev, i, n = [], 0, len(ok)
+    while i < n:
         if not ok[i]:
             i += 1
             continue
         j, miss, k = i, 0, i + 1
-        while k < n_frames and miss <= 2:        # tolera até 2 quadros (32 ms) falhos
-            if ok[k] and abs(peak[k] - peak[j]) < 250:
+        while k < n and miss <= 2:                # tolera até 2 quadros (32 ms) falhos
+            if ok[k] and abs(peak[k] - peak[j]) < 120:
                 j, miss = k, 0
             else:
                 miss += 1
             k += 1
         sel = np.arange(i, j + 1)[ok[i:j + 1]]
-        dur = (j - i + 1) * dt
-        jitter = float(np.std(peak[sel]))
-        if dur >= min_dur and jitter < 120:
-            s = (np.clip((np.median(tone[sel]) - min_tone_db) / 12, 0, 1) * 0.5
-                 + np.clip((dur - min_dur) / 0.35, 0, 1) * 0.3 + np.clip(1 - jitter / 120, 0, 1) * 0.2)
-            raw.append(Whistle(i * dt, dur, float(np.median(peak[sel])), float(s)))
+        if len(sel) >= min_frames:
+            t, f = sel * dt, peak[sel].astype(np.float64)
+            fit = np.polyfit(t - t[0], f, 1)
+            ev.append({"t": i * dt, "dur": (j - i + 1) * dt, "f": float(np.median(f)),
+                       "slope": float(fit[0]), "jit": float(np.std(f - np.polyval(fit, t - t[0]))),
+                       "prom": float(np.median(prom[sel])), "rise": float(np.median(rise[sel]))})
         i = j + 1
+    return ev
+
+
+def referee_band(ev: list[dict], fmin: float = 3000, fmax: float = 4600, half: float = 600
+                 ) -> tuple[float, float]:
+    """Faixa do apito deste árbitro: moda da frequência dos tons fortes e planos do jogo (o apito
+    é o som mais estreito do estádio; cânticos e vaias variam de altura)."""
+    f = np.array([e["f"] for e in ev if e["prom"] >= 24 and e["jit"] < 25 and fmin <= e["f"] <= fmax])
+    if len(f) < 3:
+        return 3300.0, fmax
+    h, edges = np.histogram(f, bins=np.arange(fmin, fmax + 1, 100))
+    c = np.convolve(h, np.ones(5), "same")        # janela de 500 Hz
+    mode = float(edges[c.argmax()] + 50)
+    return max(fmin, mode - half), min(fmax, mode + half)
+
+
+def detect_whistles(y: np.ndarray, fmin: float = 1800, fmax: float = 5000, min_prom_db: float = 20,
+                    max_jitter: float = 40, merge: float = 1.2, band: tuple[float, float] | None = None
+                    ) -> list[Whistle]:
+    """Apito do árbitro: tom plano (frequência fixa), muito estreito e acima do fundo, na faixa
+    de frequência do apito do jogo. Torcida e cornetas dão tons largos, deslizantes ou longos."""
+    prom, rise, peak, dt = _tonal_frames(y, fmin, fmax)
+    ev = _tonal_events(prom, rise, peak, dt)
+    lo, hi = band or referee_band(ev)
+    raw = []
+    for e in ev:
+        if not (lo <= e["f"] <= hi and e["prom"] >= min_prom_db and e["jit"] < max_jitter
+                and e["dur"] <= 1.5):
+            continue
+        s = (np.clip((e["prom"] - min_prom_db) / 15, 0, 1) * 0.6
+             + np.clip(1 - e["jit"] / max_jitter, 0, 1) * 0.2 + np.clip(e["dur"] / 0.4, 0, 1) * 0.2)
+        raw.append(Whistle(e["t"], e["dur"], e["f"], float(s)))
     out: list[Whistle] = []
     for w in raw:                                # sopros em sequência = um apito
         if out and w.t - (out[-1].t + out[-1].dur) <= merge:
@@ -175,6 +212,7 @@ def detect_whistles(y: np.ndarray, fmin: float = 2200, fmax: float = 4600, min_t
             o.dur = end - o.t
         else:
             out.append(w)
+    detect_whistles.band = (lo, hi)
     return out
 
 
@@ -374,6 +412,26 @@ def find_collective_stops(tr: Tracking, thr: float = 1.8, min_s: float = 3.0, ga
                 out.append(Whistle(tr.time(onset), dur, NAN, float(score), "parada_coletiva"))
         i = last + 1
     return out
+
+
+def fuse_whistles(whistles: list[Whistle], coll: list[Whistle], before: float = 4.0, after: float = 3.0
+                  ) -> tuple[list[Whistle], int]:
+    """Junta os apitos do áudio às paradas coletivas do tracking.
+
+    Um apito seguido pelos atletas parando juntos é uma interrupção quase certa: o apito fica com
+    o instante (mais preciso) e ganha pontuação. A parada coletiva sem apito continua como
+    candidata própria, porque a torcida pode encobrir o apito.
+    """
+    used, n = set(), 0
+    for w in whistles:
+        near = [k for k, c in enumerate(coll) if c.t - before <= w.t <= c.t + after and k not in used]
+        if near:
+            k = min(near, key=lambda k: abs(coll[k].t - w.t))
+            used.add(k)
+            w.score = min(1.0, w.score + 0.3)
+            n += 1
+    rest = [c for k, c in enumerate(coll) if k not in used]
+    return sorted(whistles + rest, key=lambda w: w.t), n
 
 
 # --------------------------------------------------------------------------- #
@@ -858,13 +916,32 @@ def detect_fouls(tr: Tracking, whistles: list[Whistle], args, offside: list[tupl
     LIVE = ("tiro_livre", "penalti")
     # o apito casa com o 1º reinício que vem depois dele; um mesmo reinício pode ter vários apitos
     # (falta e autorização da cobrança): fica o mais forte, desempatando pelo mais antigo
+    # o árbitro não apita lateral: "lateral" logo depois de um apito, sem a bola ter saído, é falta
+    # cobrada junto à linha
+    audio = [w.t for w in whistles if w.source == "apito"]
+    for s in stops:
+        r = s.restart
+        if (r.kind == "lateral" and r.kicker >= 0 and not ball_left_pitch(tr, s.i0)
+                and any(0 <= tr.time(s.i0) - t <= args.max_whistle_stop for t in audio)):
+            r.kind = "tiro_livre"
+            r.notes.append("junto a lateral, depois do apito")
     by_stop: dict[int, list[Whistle]] = {}
+    def kickable(s: Stop) -> bool:
+        r = s.restart
+        return (r.kind in LIVE and r.kicker >= 0 and bool(r.team)
+                and not (r.opp_dist < args.min_opp_dist and r.kind != "penalti"))
+
     for w in whistles:
         # bola reserva fora do campo não responde ao apito
         nxt = [k for k, s in enumerate(stops) if s.restart.kind not in ("sem_reinicio", "fora_do_campo")
                and (s.restart.kicker >= 0 or s.restart.kind not in LIVE)
                and tr.time(s.i0) - w.t <= (args.max_whistle_stop if w.source == "apito" else args.max_collective_stop)
                and tr.time(s.i1) > w.t + 1.0]
+        if w.source == "apito":
+            # depois do apito a bola ainda fica uns instantes no lugar da falta, com o infrator
+            # junto: é a cobrança (o 1º reinício limpo) que confirma a falta, não o 1º toque
+            ok = [k for k in nxt if kickable(stops[k])]
+            nxt = ok or nxt
         if not nxt:
             note(w.source, w, None, "sem_parada_e_reinicio")
             continue
@@ -993,10 +1070,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clip-before", type=float, default=6.0)
     p.add_argument("--clip-after", type=float, default=8.0)
     g = p.add_argument_group("calibração")
-    g.add_argument("--whistle-db", type=float, default=14.0, help="proeminência mínima do apito (dB)")
+    g.add_argument("--whistle-db", type=float, default=20.0,
+                   help="proeminência mínima do apito sobre as frequências vizinhas (dB)")
     g.add_argument("--max-whistle-stop", type=float, default=12.0, help="máx. (s) entre apito e bola parada")
-    g.add_argument("--collective", choices=["auto", "sempre", "nunca"], default="auto",
-                   help="parada coletiva no lugar do apito: auto = só quando o áudio não traz apitos")
+    g.add_argument("--collective", choices=["sempre", "nunca"], default="sempre",
+                   help="usar a parada coletiva do tracking: confirma apitos e cobre os encobertos")
     g.add_argument("--collective-speed", type=float, default=1.8,
                    help="velocidade média (m/s) abaixo da qual o jogo está parado")
     g.add_argument("--collective-min", type=float, default=3.0, help="duração mínima (s) da parada coletiva")
@@ -1044,16 +1122,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"AVISO: o áudio de {src.name} está mudo; a parada coletiva substitui o apito.", file=sys.stderr)
         else:
             off = args.audio_offset if args.audio else 0.0
-            whistles = detect_whistles(y, min_tone_db=args.whistle_db)
+            whistles = detect_whistles(y, min_prom_db=args.whistle_db)
             for w in whistles:
                 w.t += off
             whistles = [w for w in whistles if tr.t0 <= w.t <= tr.time(tr.n - 1)]
-            print(f"Apitos candidatos: {len(whistles)}")
-    if args.collective == "sempre" or (args.collective == "auto" and not whistles):
+            lo, hi = detect_whistles.band
+            print(f"Apitos candidatos: {len(whistles)} (faixa do apito {lo:.0f}–{hi:.0f} Hz)")
+    if args.collective != "nunca":
         coll = find_collective_stops(tr, args.collective_speed, args.collective_min,
                                      min_decel=args.collective_decel)
-        print(f"Paradas coletivas (substituem o apito): {len(coll)}")
-        whistles = sorted(whistles + coll, key=lambda w: w.t)
+        whistles, n_conf = fuse_whistles(whistles, coll)
+        print(f"Paradas coletivas: {len(coll)} ({n_conf} confirmam um apito)")
     write_csv(out / f"{stem}_whistles.csv", ["t", "dur", "freq", "score", "source"],
               [{k: v if k == "source" else fmt(float(v), 3) for k, v in vars(w).items()} for w in whistles])
 

@@ -1,0 +1,5 @@
+ultralytics>=8.3,<8.5
+opencv-python
+numpy
+scipy
+imageio-ffmpeg

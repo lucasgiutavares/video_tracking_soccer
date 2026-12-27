@@ -76,7 +76,7 @@ Saídas em `./saida/` (mude com `-o`):
 | arquivo | conteúdo |
 |---|---|
 | `<nome>_annotated.mp4` | vídeo com caixas (bola marcada com triângulo), 1920 px de largura por padrão |
-| `<nome>_detections.csv` | `frame, timestamp, class_id, class_name, confidence, x1, y1, x2, y2, width, height, center_x, center_y, area, team, ..., track_id, ball_state, ball_aerial` (coordenadas no quadro original; `team` = A/B para jogadores e goleiros; `ball_state` = detectada/prevista) |
+| `<nome>_detections.csv` | `frame, timestamp, class_id, class_name, confidence, x1, y1, x2, y2, width, height, center_x, center_y, area, team, ..., track_id, ball_state, ball_aerial, jersey_L, jersey_a, jersey_b` (coordenadas no quadro original; `jersey_*` = cor Lab do tronco a cada `--jersey-every` s (0,5), usada pelo `referee_report.py`; `team` = A/B para jogadores e goleiros; `ball_state` = detectada/prevista) |
 | `<nome>_possession.csv` | por quadro analisado: `frame, timestamp, ball_detected, team_near_ball, possession_team, seconds_A, seconds_B, pct_A, pct_B` |
 
 ## Posse de bola
@@ -87,7 +87,10 @@ o jogador mais próximo da bola, até `--possession-distance` px, tem a posse.
 1. **Equipes:** o modelo não distingue equipes. Antes do processamento, o script amostra
    `--team-calib-frames` quadros, extrai a cor do tronco de cada jogador (descartando grama) e
    separa as cores em 2 grupos (k-means). Equipe A = camisa mais clara. Árbitros ficam de fora.
-   A equipe é votada por `track_id` (cada atleta é seguido pela caixa na imagem): média
+   A equipe é votada por `track_id` (cada atleta é seguido pela caixa na imagem, com a posição dos
+   pés prevista pela velocidade na imagem, que absorve também o giro da câmera, e associação ótima
+   pelo método húngaro; em 1 min do `cam_principal_1t` a 10 q/s, 21% menos tracks e duração
+   mediana de 1,2 s para 2,3 s em relação à associação gulosa sem movimento): média
    exponencial da margem de cor, que só troca de lado com folga. Um quadro com sombra ou oclusão
    não troca mais a equipe do jogador (no `teste_corte23`, de 74 trocas dentro de um track para 2).
    Goleiros: maioria dos votos do track. O voto de cada quadro é o lado da imagem onde estão os
@@ -457,6 +460,117 @@ Limitações:
 - **Passes e perdas vêm da troca do jogador mais próximo da bola.** Falhas na detecção da bola geram passes falsos
   ou perdidos. O PPDA só conta recuperações como ação defensiva, porque desarmes e faltas não são detectados.
 - **Trocas de `track_id` afetam passes e sincronização.** Toques seguidos a menos de 2 m são tratados como o mesmo jogador.
+
+## Relatório físico do árbitro (`referee_report.py`)
+
+Gera um painel HTML (mesmo conteúdo do relatório de GPS do árbitro) a partir do vídeo:
+
+```bash
+python referee_report.py jogo.mp4 --pitch-weights best.pt \
+    --half 0-47:30 --half 63:00-112:10 --clock-start 21:30:00 \
+    --referee "Wilton Sampaio" --match "Corinthians x Botafogo" --date 14/11/2026
+```
+
+- Basta o vídeo: `python referee_report.py jogo.mp4`. Sem `saida/<nome>_detections.csv` (com
+  `--pitch`), o script roda o `detect_soccer.py --pitch --no-video` (pesos baixados do Hugging Face
+  na primeira vez) e resume o progresso numa linha: %, quadros/s, decorrido e tempo restante
+  (`--verbose` mostra a saída inteira). Se o CSV já existe, é reaproveitado (`--redetect` refaz).
+  Opções extras do detector vão no fim, depois de `--detect-args`. A detecção analisa 1 a cada
+  `--frame-skip` 3 quadros (10 q/s em 30 fps, a taxa da grade cinemática): ~2,8× mais rápida que
+  todos os quadros (46 min de 720p em ~27 min numa RTX PRO 4000 em vez de ~75 min).
+- `--half INÍCIO-FIM` (s, mm:ss ou h:mm:ss no vídeo) marca cada tempo; sem ele o vídeo todo é o
+  1º tempo e o painel do 2º fica vazio. `--clock-start` é o horário local no instante 0 do vídeo
+  (coluna *Horário*); sem ele aparece o tempo do vídeo.
+- **Quem é o árbitro:** o rótulo `referee` do modelo falha muito (no `teste_corte23` o árbitro
+  nunca recebe esse rótulo e vários jogadores recebem), então o script usa a cor do tronco de cada
+  track (colunas `jersey_*` gravadas pela detecção; em CSVs antigos, sem elas, lê o vídeo de novo,
+  um quadro a cada `--color-every` s, com cache em `<nome>_track_colors.csv`) e escolhe
+  os tracks com a cor do uniforme da arbitragem: `--referee-color` (`#rrggbb` ou nome) ou, por padrão,
+  o uniforme fora das cores das duas equipes e longe das áreas (goleiros). Também valem os tracks
+  que o modelo rotula `referee` em ≥ 50% de ≥ 10 detecções (`--label-ratio`, `--label-min`): no
+  `cam_principal_1t` os dois sinais se completam. O filtro de grama da cor usa a faixa de matiz
+  medida no gramado de cada quadro (`grass_hue_range`), não a faixa fixa 35–85, que apagava quase
+  metade do tronco amarelo-limão do árbitro (matiz ~39).
+  Saem da trajetória: goleiros (rotulados goleiro em ≥ 30% do track, ou com o track inteiro dentro
+  da área junto ao gol, porque o goleiro pode usar a mesma cor), assistentes (detecções a menos de
+  `--sideline` 1,5 m da lateral e tracks cuja mediana fica a menos de 3 m dela) e caixas cortadas
+  pela borda de baixo da imagem (sem os pés, a posição no campo sai errada). Entre candidatos,
+  vence a continuidade; um salto acima de `--max-jump` (1,5 m em 0,1 s) corta o trecho.
+- Saídas: `<nome>_referee_report.html` (abre sem internet; botão para carregar outro JSON),
+  `<nome>_referee.json` e `<nome>_referee_track.csv` (trajetória em 10 Hz: posição, velocidade,
+  aceleração, `valid` e `src`, a origem da homografia).
+- **Origem da homografia:** com os pontos do campo completos (`fused`) o árbitro mede ~112 m/min;
+  com homografia estimada (`partial`, `flow`) ~145–165 m/min, diferença que não some suavizando
+  mais. O painel mostra quanto da distância vem de cada origem. Com um relatório GPS do mesmo jogo,
+  calibre com `--source-scale partial=0.72,flow=0.8` (fator de passo e velocidade por origem).
+
+Métricas (por tempo e no jogo): distância por faixa (0–7, 7–15, 15–20, 20–25, 25–40 km/h, pela
+velocidade suavizada em 1 s), V méd./máx., corridas ≥ 20 km/h por ≥ 1 s (`--min-run`), sprints
+(corrida que passa de 25 km/h por ≥ 0,5 s), acelerações e desacelerações ≥ 3 m/s² por ≥ 0,5 s,
+os 3 maiores picos de cada (`--peak-sep` 3 s entre eles), mapa de calor, deslocamentos de alta
+intensidade, distância por minuto (total e ≥ 20 km/h) e pior janela de 3 min (`--worst-window`).
+
+**Decisões e posicionamento** (`referee_decisions.py`, desligue com `--no-decisions`). A decisão é o
+instante do apito: o script roda os passos do `foul_events.py` (apito no áudio, parada coletiva,
+parada da bola, reinício, contato; opções extras em `--foul-args "..."`) e, para cada falta,
+pênalti ou impedimento provável, mede no apito:
+
+| indicador | como |
+|---|---|
+| distância árbitro–lance e faixa | até o ponto do contato (sem contato claro, a bola parada); 0–5, 5–10, 10–15, 15–20, > 20 m ou "não visível" |
+| ângulo de visão | entre a linha árbitro→lance e a linha dos dois atletas do contato (sem o par, o sentido do jogo): ≥ 60° lateral, 30–60° diagonal, < 30° por trás/de frente |
+| jogadores na linha de visão, visão bloqueada | atletas (discos de 0,3 m) entre o árbitro e o lance, vistos de cima; fração do lance coberta: < 15% livre, < 70% parcial, senão total |
+| cobertura árbitro + assistente | ângulo árbitro–lance–assistente ≥ 90° = fechado |
+| velocidade na decisão | parado < 3, trotando < 15, correndo < 25, sprint ≥ 25 km/h |
+| posição do assistente | distância e ângulo ao lance; "do assistente?" = impedimento provável ou lance a ≤ 10 m da lateral dele |
+| coordenadas por lance | `<nome>_referee_scenes.csv`: todos os atletas, bola, árbitro, assistente e lance no apito |
+
+Ao longo do jogo: distância média à bola; posição relativa à linha da bola (à frente, ao lado ±3 m
+`--lead-margin`, atrás, no sentido do ataque da equipe com a posse); dentro da diagonal (≤ 12 m
+`--diagonal-width` da linha entre os cantos opostos aos assistentes); atraso nas transições
+(distância à bola 3 e 5 s depois do 1º toque de quem recuperou a posse); zona do árbitro nas
+cobranças de falta (laterais e a ≤ 30 m do gol), pênaltis e escanteios; área de cobertura (células de
+2 m com 90% e 50% do tempo); tudo também por blocos de 15 min. Lances com contato e sem apito
+(adversários a ≤ 1,2 m, bola a ≤ 3 m, queda ou aproximação ≥ 11 km/h) saem numa lista para revisar.
+
+**Apitos sem falta registrada:** um apito do áudio com bola parada (≥ 1,5 s) entre 5 s antes e 12 s
+depois dele (de preferência uma cobrança com cobrador), ou com parada coletiva, longe de uma falta já
+registrada, também vira decisão (status "revisar"). Saem o apito do início do tempo, o do fim sem
+cobrança depois e os com a bola a mais de 3 m fora do campo (junto à linha a homografia erra 1–2 m).
+O tipo vem do reinício: tiro de meta ou bola com o goleiro = impedimento ou falta de ataque (provável;
+o lance é a bola no apito), tiro livre = falta, saída de centro = gol, outros = interrupção. O
+árbitro não apita tiro de meta, então esses apitos eram decisões perdidas.
+
+**Instante da decisão:** o apito do áudio quando ele se destaca; senão o início da parada coletiva
+e, sem ela, o início da interrupção (a tabela marca ≈c e ≈). Na transmissão do `cam_principal_1t`
+são 21 decisões (18 no apito do áudio, 2 no início da parada coletiva, 1 estimada), nenhuma
+"confirmada". Uma falta achada só pela parada coletiva vale só com um apito do áudio entre 5 s antes
+e `--collective-whistle` 8 s depois (0 desliga; sem áudio não há filtro): sem ele a parada costuma
+ser lateral, tiro de meta ou atendimento.
+
+| gabarito | sem o filtro | com o filtro (padrão) |
+|---|---|---|
+| `cam_principal_1t` (5 faltas, pontapé em t = 0) | 30 decisões, P 10%, R 60%, F1 0,17 | 21 decisões, P 14%, R 60%, F1 0,23 |
+| PSG x Barcelona 1º tempo (12 faltas, áudio de `psg_barca_tac.mp4`) | 34 decisões, P 32%, R 92%, F1 0,48 | 31 decisões, P 32%, R 83%, F1 0,47 |
+
+No PSG o filtro perde a falta dos 8', cujo apito a transmissão encobre. Precisão contada só contra
+faltas: impedimentos e outras paradas apitadas contam como erro.
+- **Trajetória:** um track pode começar num jogador e passar para o árbitro num cruzamento. Uma
+  detecção sem o rótulo `referee` cuja amostra de cor mais próxima no mesmo track (±0,6 s) é de uma
+  equipe sai da trajetória (no `cam_principal_1t`, 896 detecções, todas de jogadores numa amostra
+  de 24).
+
+**Assistentes:** observados quando o uniforme da arbitragem aparece junto à lateral (sem o 4º árbitro);
+a metade de cada um sai dessas observações (`--far-ar-half` se ninguém aparecer). Sem observação,
+a posição é estimada na linha do penúltimo defensor (ou na bola, se mais perto do gol). O alinhamento
+com o penúltimo defensor só é medido nos passes com impedimento (`impedimento_no_passe`) com o
+assistente visível. Tabela por decisão: `<nome>_referee_decisions.csv`.
+
+**Limites:** só conta o tempo em que o árbitro aparece no vídeo (o painel mostra a cobertura).
+Lacunas acima de `--max-gap` (1 s) ficam fora, então a distância total fica abaixo da real quando a
+câmera não o mostra. Por isso m/min e a pior janela usam o tempo visível, e só entram janelas com
+o árbitro visível em ≥ 70% (`--worst-coverage`). As acelerações vêm da homografia, mais ruidosa
+que o GPS.
 
 ## Opções principais
 
